@@ -18,6 +18,7 @@
 ## 构建
 
 ```sh
+# Windows 注意安装 gcc
 python3 scripts/build.py
 ```
 

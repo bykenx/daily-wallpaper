@@ -197,6 +197,7 @@ def build_windows(arch: str) -> None:
         goos="windows",
         goarch=arch,
         ldflags="-H windowsgui",
+        cgo_enabled="1",
     )
     copy_static(package_dir / "static")
     archive(package_dir, DIST_DIR / f"daily-wallpaper-windows-{arch}-v{app_version}.7z")
