@@ -88,6 +88,42 @@ pub fn reveal_file(path: &Path) {
     let _ = Command::new("explorer").arg(arg).spawn();
 }
 
+static TRAY_RUNNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn init_tray_daemon() {}
+
+pub fn run_tray_daemon<F, R>(mut on_tick: F, _on_reopen: R)
+where
+    F: FnMut(),
+    R: FnMut(),
+{
+    use std::sync::atomic::Ordering;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        DispatchMessageW, PeekMessageW, TranslateMessage, MSG, PM_REMOVE,
+    };
+
+    TRAY_RUNNING.store(true, Ordering::SeqCst);
+    let mut msg = MSG::default();
+    while TRAY_RUNNING.load(Ordering::SeqCst) {
+        unsafe {
+            while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+        on_tick();
+        std::thread::sleep(Duration::from_millis(120));
+    }
+}
+
+pub fn stop_tray_daemon() {
+    TRAY_RUNNING.store(false, std::sync::atomic::Ordering::SeqCst);
+}
+
+pub fn activate_pid(_pid: u32) -> bool {
+    false
+}
+
 fn shell_tray_ready() -> bool {
     for class_name in ["Shell_TrayWnd", "Shell_SecondaryTrayWnd"] {
         let wide = to_wide_null(class_name);

@@ -78,6 +78,7 @@ pub struct SettingsEvent {
     pub settings: Settings,
     pub changed: FieldChanged,
     pub image_already_applied: bool,
+    pub from_disk_reload: bool,
 }
 
 #[derive(Clone)]
@@ -131,6 +132,38 @@ impl SettingsStore {
         self.update_inner(patch, true)
     }
 
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn reload_from_disk(&self) -> Result<(Settings, FieldChanged)> {
+        if !self.path.is_file() {
+            return Ok((self.get(), FieldChanged::empty()));
+        }
+        let content = fs::read_to_string(&self.path)?;
+        let disk_settings: Settings = serde_yaml::from_str(&content)?;
+
+        let (updated, changed) = {
+            let mut guard = self.inner.write().expect("settings lock poisoned");
+            let changed = diff_settings(&guard, &disk_settings);
+            if !changed.is_empty() {
+                *guard = disk_settings;
+            }
+            (guard.clone(), changed)
+        };
+
+        if !changed.is_empty() {
+            let _ = self.tx.send(SettingsEvent {
+                settings: updated.clone(),
+                changed,
+                image_already_applied: true,
+                from_disk_reload: true,
+            });
+        }
+
+        Ok((updated, changed))
+    }
+
     fn update_inner(
         &self,
         patch: SettingsPatch,
@@ -151,11 +184,38 @@ impl SettingsStore {
                 settings: updated.clone(),
                 changed,
                 image_already_applied,
+                from_disk_reload: false,
             });
         }
 
         Ok((updated, changed))
     }
+}
+
+fn diff_settings(old: &Settings, new: &Settings) -> FieldChanged {
+    let mut changed = FieldChanged::empty();
+    if old.current_source != new.current_source {
+        changed |= FieldChanged::CURRENT_SOURCE;
+    }
+    if old.current_image != new.current_image {
+        changed |= FieldChanged::CURRENT_IMAGE;
+    }
+    if old.auto_update != new.auto_update {
+        changed |= FieldChanged::AUTO_UPDATE;
+    }
+    if old.time_to_update != new.time_to_update {
+        changed |= FieldChanged::TIME_TO_UPDATE;
+    }
+    if old.auto_run_at_system_boot != new.auto_run_at_system_boot {
+        changed |= FieldChanged::AUTO_RUN_AT_SYSTEM_BOOT;
+    }
+    if old.quality_first != new.quality_first {
+        changed |= FieldChanged::QUALITY_FIRST;
+    }
+    if old.last_auto_update_date != new.last_auto_update_date {
+        changed |= FieldChanged::LAST_AUTO_UPDATE_DATE;
+    }
+    changed
 }
 
 fn merge_settings(dst: &mut Settings, patch: SettingsPatch) -> FieldChanged {

@@ -1,13 +1,19 @@
 use anyhow::{anyhow, Result};
-use std::ffi::{CStr, CString};
+use std::ffi::{c_void, CStr, CString};
 use std::os::raw::c_char;
 use std::path::Path;
+
+type TrayCallback = extern "C" fn(*mut c_void);
 
 unsafe extern "C" {
     fn dw_set_start_at_login(start_at_login: bool) -> bool;
     fn dw_set_wallpaper_all_screens(path: *const c_char) -> *mut c_char;
     fn dw_free_c_string(ptr: *mut c_char);
     fn dw_set_dock_visible(visible: bool);
+    fn dw_init_tray_daemon();
+    fn dw_run_tray_daemon(on_tick: TrayCallback, on_reopen: TrayCallback, ctx: *mut c_void);
+    fn dw_stop_tray_daemon();
+    fn dw_activate_pid(pid: i32) -> bool;
 }
 
 pub fn set_start_at_login(start_at_login: bool) -> bool {
@@ -45,4 +51,51 @@ pub fn reveal_file(path: &Path) {
         .arg("-R")
         .arg(path)
         .spawn();
+}
+
+pub fn init_tray_daemon() {
+    unsafe {
+        dw_init_tray_daemon();
+    }
+}
+
+pub fn run_tray_daemon<F, R>(on_tick: F, on_reopen: R)
+where
+    F: FnMut(),
+    R: FnMut(),
+{
+    struct Context<F, R> {
+        on_tick: F,
+        on_reopen: R,
+    }
+
+    extern "C" fn trampoline_tick<F: FnMut(), R: FnMut()>(ptr: *mut c_void) {
+        let ctx = unsafe { &mut *(ptr as *mut Context<F, R>) };
+        (ctx.on_tick)();
+    }
+
+    extern "C" fn trampoline_reopen<F: FnMut(), R: FnMut()>(ptr: *mut c_void) {
+        let ctx = unsafe { &mut *(ptr as *mut Context<F, R>) };
+        (ctx.on_reopen)();
+    }
+
+    let mut ctx = Context { on_tick, on_reopen };
+    let ptr = (&mut ctx as *mut Context<F, R>).cast::<c_void>();
+    unsafe {
+        dw_run_tray_daemon(
+            trampoline_tick::<F, R>,
+            trampoline_reopen::<F, R>,
+            ptr,
+        );
+    }
+}
+
+pub fn stop_tray_daemon() {
+    unsafe {
+        dw_stop_tray_daemon();
+    }
+}
+
+pub fn activate_pid(pid: u32) -> bool {
+    unsafe { dw_activate_pid(pid as i32) }
 }

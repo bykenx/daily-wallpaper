@@ -247,3 +247,118 @@ void dw_set_dock_visible(bool visible)
         }
     }
 }
+
+typedef void (*dw_callback_t)(void *ctx);
+
+@interface DWTrayDelegate : NSObject <NSApplicationDelegate>
+@property (nonatomic, assign) dw_callback_t onTick;
+@property (nonatomic, assign) dw_callback_t onReopen;
+@property (nonatomic, assign) void *ctx;
+@property (nonatomic, retain) NSTimer *timer;
+@end
+
+@implementation DWTrayDelegate
+
+- (void)handleTick:(NSTimer *)timer
+{
+    (void)timer;
+    if (self.onTick != NULL)
+    {
+        self.onTick(self.ctx);
+    }
+}
+
+- (BOOL)applicationShouldHandleReopen:(NSApplication *)sender hasVisibleWindows:(BOOL)flag
+{
+    (void)sender;
+    (void)flag;
+    if (self.onReopen != NULL)
+    {
+        self.onReopen(self.ctx);
+    }
+    return NO;
+}
+
+- (void)dealloc
+{
+    [self.timer invalidate];
+    [_timer release];
+    [super dealloc];
+}
+
+@end
+
+static DWTrayDelegate *gTrayDelegate = nil;
+
+void dw_init_tray_daemon(void)
+{
+    @autoreleasepool {
+        [NSApplication sharedApplication];
+        [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
+    }
+}
+
+void dw_run_tray_daemon(dw_callback_t onTick, dw_callback_t onReopen, void *ctx)
+{
+    @autoreleasepool {
+        [NSApplication sharedApplication];
+        [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
+
+        gTrayDelegate = [[DWTrayDelegate alloc] init];
+        gTrayDelegate.onTick = onTick;
+        gTrayDelegate.onReopen = onReopen;
+        gTrayDelegate.ctx = ctx;
+        [NSApp setDelegate:gTrayDelegate];
+
+        gTrayDelegate.timer = [NSTimer scheduledTimerWithTimeInterval:0.15
+                                                               target:gTrayDelegate
+                                                             selector:@selector(handleTick:)
+                                                             userInfo:nil
+                                                              repeats:YES];
+        [[NSRunLoop mainRunLoop] addTimer:gTrayDelegate.timer forMode:NSRunLoopCommonModes];
+
+        [NSApp finishLaunching];
+        [NSApp run];
+
+        [gTrayDelegate.timer invalidate];
+        [NSApp setDelegate:nil];
+        [gTrayDelegate release];
+        gTrayDelegate = nil;
+    }
+}
+
+void dw_stop_tray_daemon(void)
+{
+    @autoreleasepool {
+        [NSApp stop:nil];
+        NSEvent *dummy = [NSEvent otherEventWithType:NSEventTypeApplicationDefined
+                                            location:NSMakePoint(0, 0)
+                                       modifierFlags:0
+                                           timestamp:0
+                                        windowNumber:0
+                                             context:nil
+                                             subtype:0
+                                               data1:0
+                                               data2:0];
+        [NSApp postEvent:dummy atStart:YES];
+    }
+}
+
+bool dw_activate_pid(int32_t pid)
+{
+    @autoreleasepool {
+        NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:(pid_t)pid];
+        if (app == nil || app.terminated)
+        {
+            return false;
+        }
+        if (@available(macOS 14.0, *))
+        {
+            return [app activateWithOptions:NSApplicationActivateAllWindows] == YES;
+        }
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+        return [app activateWithOptions:(NSApplicationActivateAllWindows | NSApplicationActivateIgnoringOtherApps)] == YES;
+#pragma clang diagnostic pop
+    }
+}

@@ -32,7 +32,8 @@ impl AutoUpdater {
         }
     }
 
-    /// Starts the background scheduler and settings listener on the current Tokio runtime.
+    /// Starts the background scheduler and settings listener on the current Tokio runtime
+    /// (used by the lightweight background tray daemon).
     pub fn start(self) {
         // 1. Periodic scheduler & missed-update checker (every 30s)
         let periodic = self.clone();
@@ -45,35 +46,51 @@ impl AutoUpdater {
             }
         });
 
-        // 2. React to settings changes (current_image, auto_update, time_to_update, auto_run_at_system_boot)
+        self.start_settings_listener(true);
+    }
+
+    /// Starts only the local settings reaction listener without the periodic scheduler
+    /// (used by the ephemeral `--ui` GUI child process).
+    pub fn start_ui_listener(self) {
+        self.start_settings_listener(false);
+    }
+
+    fn start_settings_listener(self, run_scheduler_on_change: bool) {
+        // React to settings changes (current_image, auto_update, time_to_update, auto_run_at_system_boot)
         let listener = self.clone();
         let mut rx = self.settings.subscribe();
         tokio::spawn(async move {
             while let Ok(event) = rx.recv().await {
-                if event.changed.contains(FieldChanged::AUTO_RUN_AT_SYSTEM_BOOT) {
-                    let enabled = event.settings.auto_run_at_system_boot;
-                    tracing::info!("设置开机自启: {enabled}");
-                    let _ = tokio::task::spawn_blocking(move || {
-                        platform::set_start_at_login(enabled);
-                    })
-                    .await;
-                }
+                if !event.from_disk_reload {
+                    if event.changed.contains(FieldChanged::AUTO_RUN_AT_SYSTEM_BOOT) {
+                        let enabled = event.settings.auto_run_at_system_boot;
+                        tracing::info!("设置开机自启: {enabled}");
+                        let _ = tokio::task::spawn_blocking(move || {
+                            platform::set_start_at_login(enabled);
+                        })
+                        .await;
+                    }
 
-                if event.changed.contains(FieldChanged::CURRENT_IMAGE)
-                    && !event.image_already_applied
-                {
-                    let url = event.settings.current_image.clone();
-                    if !url.is_empty() {
-                        let updater = listener.clone();
-                        tokio::spawn(async move {
-                            if let Err(err) = updater.apply_image_with_retry(&url).await {
-                                tracing::error!("应用壁纸失败: {err}");
-                            }
-                        });
+                    if event.changed.contains(FieldChanged::CURRENT_IMAGE)
+                        && !event.image_already_applied
+                    {
+                        let url = event.settings.current_image.clone();
+                        if !url.is_empty() {
+                            let updater = listener.clone();
+                            tokio::spawn(async move {
+                                if let Err(err) = updater.apply_image_with_retry(&url).await {
+                                    tracing::error!("应用壁纸失败: {err}");
+                                }
+                            });
+                        }
                     }
                 }
 
-                if event.changed.intersects(FieldChanged::AUTO_UPDATE | FieldChanged::TIME_TO_UPDATE) {
+                if run_scheduler_on_change
+                    && event
+                        .changed
+                        .intersects(FieldChanged::AUTO_UPDATE | FieldChanged::TIME_TO_UPDATE)
+                {
                     let updater = listener.clone();
                     tokio::spawn(async move {
                         updater.run_if_needed().await;

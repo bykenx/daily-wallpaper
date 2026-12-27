@@ -8,20 +8,17 @@ pub mod preview;
 pub mod tray;
 
 use crate::service::AppService;
-use crate::settings::SettingsPatch;
 use crate::ui::about::AboutView;
 use crate::ui::main_view::MainView;
 use crate::ui::pages::settings::SettingsPage;
 use crate::ui::preview::{PreviewSession, PreviewView};
-use crate::ui::tray::{TrayCommand, TrayController};
 use crate::{config, platform};
 use gpui_kit::component::input::{Copy, Cut, Paste, Redo, SelectAll, Undo};
 use gpui_kit::{
-    actions, px, size, AnyWindowHandle, App, AppContext as _, Bounds, Entity, Global, KeyBinding,
-    Menu, MenuItem, OsAction, QuitMode, TitlebarOptions, WindowBackgroundAppearance, WindowBounds,
-    WindowOptions,
+    actions, px, size, AnyWindowHandle, App, AppContext as _, Bounds, Global, KeyBinding, Menu,
+    MenuItem, OsAction, QuitMode, TitlebarOptions, WeakEntity, WindowBackgroundAppearance,
+    WindowBounds, WindowOptions,
 };
-use std::time::Duration;
 
 actions!(
     daily_wallpaper,
@@ -40,118 +37,34 @@ actions!(
 
 struct WindowState {
     service: AppService,
-    main_window: Option<(AnyWindowHandle, Entity<MainView>)>,
-    preview_window: Option<(AnyWindowHandle, Entity<PreviewView>)>,
+    main_window: Option<(AnyWindowHandle, WeakEntity<MainView>)>,
+    preview_window: Option<(AnyWindowHandle, WeakEntity<PreviewView>)>,
     settings_window: Option<AnyWindowHandle>,
     about_window: Option<AnyWindowHandle>,
-    tray: Option<TrayController>,
-    dock_visible: bool,
-    opening_window: bool,
 }
 
 impl Global for WindowState {}
 
-pub fn run_app(service: AppService, open_on_launch: bool) {
-    platform::prepare_tray_environment();
-
+/// Runs the ephemeral GPUI desktop interface process (`--ui`).
+/// Automatically terminates when the last window closes so all GPU/UI memory is freed.
+pub fn run_ui_app(service: AppService) {
     gpui_kit::application()
         .with_assets(gpui_kit::assets::Assets)
         .run(move |cx: &mut App| {
             gpui_kit::init(cx);
-
-            // Keep the process alive in the system tray even when all windows are closed
-            cx.set_quit_mode(QuitMode::Explicit);
-
-            let initial = service.settings();
-            let (tray_opt, rx_opt) =
-                match TrayController::new(initial.auto_run_at_system_boot, initial.auto_update) {
-                    Ok((ctrl, rx)) => (Some(ctrl), Some(rx)),
-                    Err(err) => {
-                        tracing::error!("初始化系统托盘失败: {err}");
-                        (None, None)
-                    }
-                };
+            cx.set_quit_mode(QuitMode::LastWindowClosed);
 
             cx.set_global(WindowState {
-                service: service.clone(),
+                service,
                 main_window: None,
                 preview_window: None,
                 settings_window: None,
                 about_window: None,
-                tray: tray_opt,
-                dock_visible: open_on_launch,
-                opening_window: false,
             });
 
             setup_menus_and_actions(cx);
-
-            if !open_on_launch {
-                platform::set_dock_visible(false);
-            }
-
-            // Sync settings changes back to tray checkmarks
-            let mut settings_rx = service.subscribe_settings();
-            let svc_sync = service.clone();
-            cx.spawn(async move |cx| {
-                loop {
-                    let handle = svc_sync.spawn_bg(async move {
-                        let ev = settings_rx.recv().await;
-                        (settings_rx, ev)
-                    });
-                    let Ok((next_rx, ev)) = handle.await else {
-                        break;
-                    };
-                    settings_rx = next_rx;
-                    let Ok(ev) = ev else {
-                        break;
-                    };
-                    let _ = cx.update(|cx| {
-                        if let Some(tray) = &cx.global::<WindowState>().tray {
-                            tray.sync_checked(
-                                ev.settings.auto_run_at_system_boot,
-                                ev.settings.auto_update,
-                            );
-                        }
-                    });
-                }
-            })
-            .detach();
-
-            // Poll tray commands & sync macOS Dock visibility when all windows close
-            cx.spawn(async move |cx| {
-                loop {
-                    if let Some(rx) = &rx_opt {
-                        while let Ok(cmd) = rx.try_recv() {
-                            let should_quit = cx.update(|cx| handle_tray_command(cmd, cx));
-                            if should_quit {
-                                return;
-                            }
-                        }
-                    }
-
-                    cx.update(|cx| {
-                        let has_windows = !cx.windows().is_empty();
-                        let state = cx.global_mut::<WindowState>();
-                        if !has_windows && state.dock_visible && !state.opening_window {
-                            state.dock_visible = false;
-                            state.main_window = None;
-                            state.preview_window = None;
-                            state.settings_window = None;
-                            state.about_window = None;
-                            platform::set_dock_visible(false);
-                        }
-                    });
-
-                    cx.background_executor()
-                        .timer(Duration::from_millis(50))
-                        .await;
-                }
-            })
-            .detach();
-
-            if open_on_launch {
-                open_or_focus_window(cx);
-            }
+            platform::set_dock_visible(true);
+            open_or_focus_window(cx);
         });
 }
 
@@ -188,9 +101,11 @@ fn setup_menus_and_actions(cx: &mut App) {
 
     cx.on_action(|_: &RefreshCurrentPage, cx| {
         if let Some((handle, view)) = cx.global::<WindowState>().main_window.clone() {
-            let _ = handle.update(cx, |_, window, cx| {
-                view.update(cx, |v, cx| v.refresh_active_page(window, cx));
-            });
+            if let Some(entity) = view.upgrade() {
+                let _ = handle.update(cx, |_, window, cx| {
+                    entity.update(cx, |v, cx| v.refresh_active_page(window, cx));
+                });
+            }
         }
     });
 
@@ -231,7 +146,7 @@ fn setup_menus_and_actions(cx: &mut App) {
         Menu {
             name: "壁纸".into(),
             items: vec![
-                MenuItem::action("立即更新今日壁纸", RefreshToday),
+                MenuItem::action("立即更新", RefreshToday),
                 MenuItem::action("刷新当前页面", RefreshCurrentPage),
                 MenuItem::action("打开壁纸缓存目录", OpenCacheDir),
                 MenuItem::separator(),
@@ -281,55 +196,6 @@ fn trigger_refresh_today_wallpaper(cx: &mut App) {
     });
 }
 
-fn handle_tray_command(cmd: TrayCommand, cx: &mut App) -> bool {
-    match cmd {
-        TrayCommand::OpenOrToggleWindow => {
-            open_or_focus_window(cx);
-            false
-        }
-        TrayCommand::ToggleAutoStart => {
-            let state = cx.global::<WindowState>();
-            let checked = state
-                .tray
-                .as_ref()
-                .map(|t| t.is_autostart_checked())
-                .unwrap_or_else(|| !state.service.settings().auto_run_at_system_boot);
-            let service = state.service.clone();
-            if let Err(err) = service.update_settings(SettingsPatch {
-                auto_run_at_system_boot: Some(checked),
-                ..Default::default()
-            }) {
-                tracing::error!("更新开机自启失败: {err}");
-            }
-            false
-        }
-        TrayCommand::ToggleAutoUpdate => {
-            let state = cx.global::<WindowState>();
-            let checked = state
-                .tray
-                .as_ref()
-                .map(|t| t.is_auto_update_checked())
-                .unwrap_or_else(|| !state.service.settings().auto_update);
-            let service = state.service.clone();
-            if let Err(err) = service.update_settings(SettingsPatch {
-                auto_update: Some(checked),
-                ..Default::default()
-            }) {
-                tracing::error!("更新自动切换失败: {err}");
-            }
-            false
-        }
-        TrayCommand::RefreshTodayNow => {
-            trigger_refresh_today_wallpaper(cx);
-            false
-        }
-        TrayCommand::Quit => {
-            cx.quit();
-            true
-        }
-    }
-}
-
 pub fn open_or_focus_window(cx: &mut App) {
     if let Some((handle, _)) = cx.global::<WindowState>().main_window.clone() {
         let still_alive = handle
@@ -362,12 +228,6 @@ fn spawn_main_window(cx: &mut App) {
         ..Default::default()
     };
 
-    {
-        let state = cx.global_mut::<WindowState>();
-        state.opening_window = true;
-        state.dock_visible = true;
-    }
-    platform::set_dock_visible(true);
     let task = gpui_kit::open_window(options, cx, move |window, cx| {
         cx.new(|cx| MainView::new(service, window, cx))
     });
@@ -376,15 +236,10 @@ fn spawn_main_window(cx: &mut App) {
         match task.await {
             Ok((handle, entity)) => {
                 cx.update(|cx| {
-                    let state = cx.global_mut::<WindowState>();
-                    state.main_window = Some((handle, entity));
-                    state.opening_window = false;
+                    cx.global_mut::<WindowState>().main_window = Some((handle, entity.downgrade()));
                 });
             }
             Err(err) => {
-                cx.update(|cx| {
-                    cx.global_mut::<WindowState>().opening_window = false;
-                });
                 tracing::error!("打开主窗口失败: {err}");
             }
         }
@@ -420,12 +275,6 @@ pub fn open_settings_window(cx: &mut App) {
         ..Default::default()
     };
 
-    {
-        let state = cx.global_mut::<WindowState>();
-        state.opening_window = true;
-        state.dock_visible = true;
-    }
-    platform::set_dock_visible(true);
     let task = gpui_kit::open_window(options, cx, move |window, cx| {
         cx.new(|cx| SettingsPage::new(service, window, cx))
     });
@@ -434,15 +283,10 @@ pub fn open_settings_window(cx: &mut App) {
         match task.await {
             Ok((handle, _)) => {
                 cx.update(|cx| {
-                    let state = cx.global_mut::<WindowState>();
-                    state.settings_window = Some(handle);
-                    state.opening_window = false;
+                    cx.global_mut::<WindowState>().settings_window = Some(handle);
                 });
             }
             Err(err) => {
-                cx.update(|cx| {
-                    cx.global_mut::<WindowState>().opening_window = false;
-                });
                 tracing::error!("打开偏好设置窗口失败: {err}");
             }
         }
@@ -451,19 +295,21 @@ pub fn open_settings_window(cx: &mut App) {
 }
 
 pub fn open_preview_window(session: PreviewSession, cx: &mut App) {
-    if let Some((handle, entity)) = cx.global::<WindowState>().preview_window.clone() {
-        let session_clone = session.clone();
-        let still_alive = handle
-            .update(cx, |_, window, cx| {
-                entity.update(cx, |view, cx| {
-                    view.set_session(session_clone, cx);
-                });
-                platform::set_dock_visible(true);
-                window.activate_window();
-            })
-            .is_ok();
-        if still_alive {
-            return;
+    if let Some((handle, weak_entity)) = cx.global::<WindowState>().preview_window.clone() {
+        if let Some(entity) = weak_entity.upgrade() {
+            let session_clone = session.clone();
+            let still_alive = handle
+                .update(cx, |_, window, cx| {
+                    entity.update(cx, |view, cx| {
+                        view.set_session(session_clone, cx);
+                    });
+                    platform::set_dock_visible(true);
+                    window.activate_window();
+                })
+                .is_ok();
+            if still_alive {
+                return;
+            }
         }
         cx.global_mut::<WindowState>().preview_window = None;
     }
@@ -481,12 +327,6 @@ pub fn open_preview_window(session: PreviewSession, cx: &mut App) {
         ..Default::default()
     };
 
-    {
-        let state = cx.global_mut::<WindowState>();
-        state.opening_window = true;
-        state.dock_visible = true;
-    }
-    platform::set_dock_visible(true);
     let task = gpui_kit::open_window(options, cx, move |window, cx| {
         cx.new(|cx| PreviewView::new(service, session, window, cx))
     });
@@ -495,15 +335,11 @@ pub fn open_preview_window(session: PreviewSession, cx: &mut App) {
         match task.await {
             Ok((handle, entity)) => {
                 cx.update(|cx| {
-                    let state = cx.global_mut::<WindowState>();
-                    state.preview_window = Some((handle, entity));
-                    state.opening_window = false;
+                    cx.global_mut::<WindowState>().preview_window =
+                        Some((handle, entity.downgrade()));
                 });
             }
             Err(err) => {
-                cx.update(|cx| {
-                    cx.global_mut::<WindowState>().opening_window = false;
-                });
                 tracing::error!("打开预览窗口失败: {err}");
             }
         }
@@ -539,12 +375,6 @@ pub fn open_about_window(cx: &mut App) {
         ..Default::default()
     };
 
-    {
-        let state = cx.global_mut::<WindowState>();
-        state.opening_window = true;
-        state.dock_visible = true;
-    }
-    platform::set_dock_visible(true);
     let task = gpui_kit::open_window(options, cx, |window, cx| {
         cx.new(|cx| AboutView::new(window, cx))
     });
@@ -553,15 +383,10 @@ pub fn open_about_window(cx: &mut App) {
         match task.await {
             Ok((handle, _)) => {
                 cx.update(|cx| {
-                    let state = cx.global_mut::<WindowState>();
-                    state.about_window = Some(handle);
-                    state.opening_window = false;
+                    cx.global_mut::<WindowState>().about_window = Some(handle);
                 });
             }
             Err(err) => {
-                cx.update(|cx| {
-                    cx.global_mut::<WindowState>().opening_window = false;
-                });
                 tracing::error!("打开关于窗口失败: {err}");
             }
         }

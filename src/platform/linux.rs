@@ -65,6 +65,31 @@ pub fn reveal_file(path: &Path) {
     }
 }
 
+static TRAY_RUNNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn init_tray_daemon() {}
+
+pub fn run_tray_daemon<F, R>(mut on_tick: F, _on_reopen: R)
+where
+    F: FnMut(),
+    R: FnMut(),
+{
+    use std::sync::atomic::Ordering;
+    TRAY_RUNNING.store(true, Ordering::SeqCst);
+    while TRAY_RUNNING.load(Ordering::SeqCst) {
+        on_tick();
+        std::thread::sleep(std::time::Duration::from_millis(120));
+    }
+}
+
+pub fn stop_tray_daemon() {
+    TRAY_RUNNING.store(false, std::sync::atomic::Ordering::SeqCst);
+}
+
+pub fn activate_pid(_pid: u32) -> bool {
+    false
+}
+
 fn xdg_config_dir() -> PathBuf {
     if let Ok(dir) = std::env::var("XDG_CONFIG_HOME") {
         if !dir.is_empty() {

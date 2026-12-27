@@ -39,9 +39,25 @@ pub struct AppService {
 }
 
 impl AppService {
-    pub fn init() -> Result<Self> {
+    /// Initialize lightweight service for the background tray daemon (runs periodic scheduler).
+    pub fn init_daemon() -> Result<Self> {
+        Self::init_inner(true, 1, 2)
+    }
+
+    /// Initialize service for the ephemeral `--ui` GUI child process (no duplicate scheduler).
+    pub fn init_ui() -> Result<Self> {
+        Self::init_inner(false, 2, 4)
+    }
+
+    fn init_inner(
+        run_scheduler: bool,
+        worker_threads: usize,
+        max_blocking_threads: usize,
+    ) -> Result<Self> {
         let rt = Arc::new(
             tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(worker_threads)
+                .max_blocking_threads(max_blocking_threads)
                 .enable_all()
                 .thread_name("dw-bg")
                 .build()?,
@@ -59,7 +75,12 @@ impl AppService {
 
         {
             let _guard = rt.enter();
-            updater.clone().start();
+            if run_scheduler {
+                updater.clone().start();
+            } else {
+                updater.clone().start_ui_listener();
+            }
+            spawn_settings_file_watcher(settings.clone());
         }
 
         Ok(Self {
@@ -310,4 +331,25 @@ fn dir_total_bytes(dir: &std::path::Path) -> u64 {
         }
     }
     total
+}
+
+/// Polls `config.yml` mtime every second so the tray daemon and ephemeral `--ui`
+/// process stay seamlessly synchronized with zero IPC overhead.
+fn spawn_settings_file_watcher(store: SettingsStore) {
+    tokio::spawn(async move {
+        let path = store.path().to_path_buf();
+        let mut last_mtime = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+        let mut ticker = tokio::time::interval(Duration::from_secs(1));
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            ticker.tick().await;
+            let cur_mtime = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+            if cur_mtime != last_mtime {
+                last_mtime = cur_mtime;
+                if let Err(err) = store.reload_from_disk() {
+                    tracing::warn!("重新读取配置失败: {err}");
+                }
+            }
+        }
+    });
 }
