@@ -1,5 +1,6 @@
 pub mod about;
 pub mod components;
+pub mod image_decode;
 pub mod main_view;
 pub mod pages;
 pub mod palette;

@@ -1,13 +1,17 @@
 mod render;
 
 use crate::service::AppService;
-use anyhow::Result;
+use crate::ui::image_decode::decode_display_image;
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{Theme, WindowExt as _};
 use gpui_kit::{Context, RenderImage, Subscription, Window};
-use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::collections::{HashMap, VecDeque};
+use std::path::PathBuf;
 use std::sync::Arc;
+
+const MAX_PREVIEW_CACHE: usize = 4;
+const PREVIEW_MAX_WIDTH: u32 = 1920;
+const PREVIEW_MAX_HEIGHT: u32 = 1200;
 
 #[derive(Clone)]
 pub struct PreviewRequest {
@@ -40,6 +44,7 @@ pub struct PreviewView {
     pub(super) thumb_path: Option<PathBuf>,
     pub(super) full_image: Option<Arc<RenderImage>>,
     decoded_cache: HashMap<String, Arc<RenderImage>>,
+    decoded_order: VecDeque<String>,
     pub(super) loading_full: bool,
     pub(super) applying: bool,
     _appearance_sub: Subscription,
@@ -66,6 +71,7 @@ impl PreviewView {
             thumb_path: None,
             full_image: None,
             decoded_cache: HashMap::new(),
+            decoded_order: VecDeque::new(),
             loading_full: false,
             applying: false,
             _appearance_sub: appearance_sub,
@@ -162,15 +168,23 @@ impl PreviewView {
                     } else {
                         svc_bg.resolve_original(&url_bg).await?
                     };
-                    tokio::task::spawn_blocking(move || decode_render_image(&path)).await?
+                    tokio::task::spawn_blocking(move || {
+                        decode_display_image(&path, PREVIEW_MAX_WIDTH, PREVIEW_MAX_HEIGHT)
+                    })
+                    .await?
                 })
                 .await;
 
             let _ = this.update(cx, |view, cx| {
                 if let Ok(Ok(render_img)) = decoded {
-                    // Keep a bounded in-memory cache of up to 12 decoded previews
-                    if view.decoded_cache.len() >= 12 {
-                        view.decoded_cache.clear();
+                    // Keep a small bounded FIFO cache of decoded previews to cap RAM usage
+                    if !view.decoded_cache.contains_key(&target_url) {
+                        while view.decoded_order.len() >= MAX_PREVIEW_CACHE {
+                            if let Some(oldest) = view.decoded_order.pop_front() {
+                                view.decoded_cache.remove(&oldest);
+                            }
+                        }
+                        view.decoded_order.push_back(target_url.clone());
                     }
                     view.decoded_cache
                         .insert(target_url.clone(), render_img.clone());
@@ -231,12 +245,4 @@ impl PreviewView {
         })
         .detach();
     }
-}
-
-fn decode_render_image(path: &Path) -> Result<Arc<RenderImage>> {
-    let mut rgba = image::open(path)?.to_rgba8();
-    for pixel in rgba.chunks_exact_mut(4) {
-        pixel.swap(0, 2); // RGBA -> BGRA for GPUI
-    }
-    Ok(Arc::new(RenderImage::new(vec![image::Frame::new(rgba)])))
 }

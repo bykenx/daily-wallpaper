@@ -1,7 +1,8 @@
 use crate::service::AppService;
 use crate::settings::{FieldChanged, Settings};
 use crate::source::types::ImageItem;
-use crate::ui::components::image_card::{extract_copyright, render_rounded_image, short_card_title};
+use crate::ui::components::image_card::{extract_copyright, short_card_title};
+use crate::ui::image_decode::decode_display_image;
 use crate::ui::palette::AppPalette;
 use crate::ui::preview::{PreviewRequest, PreviewSession};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -10,14 +11,18 @@ use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, IconName, Sizable as _, Size, WindowExt as _};
 use gpui_kit::prelude::*;
-use gpui_kit::{div, hsla, px, Context, FontWeight, Window};
+use gpui_kit::{
+    div, hsla, img, px, Context, FontWeight, ImageSource, ObjectFit, RenderImage, Window,
+};
 use std::path::PathBuf;
+use std::sync::Arc;
 
 pub struct HomePage {
     service: AppService,
     settings: Settings,
     item: Option<ImageItem>,
     image_path: Option<PathBuf>,
+    hero_image: Option<Arc<RenderImage>>,
     loading: bool,
     applying: bool,
     error: Option<String>,
@@ -31,6 +36,7 @@ impl HomePage {
             settings,
             item: None,
             image_path: None,
+            hero_image: None,
             loading: false,
             applying: false,
             error: None,
@@ -84,6 +90,7 @@ impl HomePage {
                     let _ = this.update(cx, |view, cx| {
                         view.item = Some(item);
                         view.image_path = None;
+                        view.hero_image = None;
                         view.loading = false;
                         cx.notify();
                     });
@@ -92,12 +99,21 @@ impl HomePage {
                         let resolved = service
                             .spawn_bg({
                                 let service = service.clone();
-                                async move { service.resolve_original(&preview_url).await }
+                                async move {
+                                    let path = service.resolve_original(&preview_url).await?;
+                                    let path_decode = path.clone();
+                                    let decoded = tokio::task::spawn_blocking(move || {
+                                        decode_display_image(&path_decode, 1920, 1080)
+                                    })
+                                    .await??;
+                                    anyhow::Ok((path, decoded))
+                                }
                             })
                             .await;
-                        if let Ok(Ok(path)) = resolved {
+                        if let Ok(Ok((path, decoded))) = resolved {
                             let _ = this.update(cx, |view, cx| {
                                 view.image_path = Some(path);
+                                view.hero_image = Some(decoded);
                                 cx.notify();
                             });
                         }
@@ -226,13 +242,33 @@ impl Render for HomePage {
                                 cx,
                             );
                         }))
-                        .child(render_rounded_image(
-                            self.image_path.as_ref(),
-                            14.0,
-                            hero_border,
-                            palette.placeholder_bg,
-                            hero_placeholder,
-                        ))
+                        .child(
+                            div()
+                                .relative()
+                                .size_full()
+                                .rounded(px(14.0))
+                                .overflow_hidden()
+                                .bg(palette.placeholder_bg)
+                                .child(if let Some(decoded) = self.hero_image.clone() {
+                                    img(ImageSource::Render(decoded))
+                                        .absolute()
+                                        .inset_0()
+                                        .size_full()
+                                        .rounded(px(14.0))
+                                        .object_fit(ObjectFit::Cover)
+                                        .into_any_element()
+                                } else {
+                                    hero_placeholder
+                                })
+                                .child(
+                                    div()
+                                        .absolute()
+                                        .inset_0()
+                                        .rounded(px(14.0))
+                                        .border_1()
+                                        .border_color(hero_border),
+                                ),
+                        )
                         .when(is_current, |this| {
                             this.child(
                                 div()
