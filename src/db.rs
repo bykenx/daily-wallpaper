@@ -181,6 +181,29 @@ impl Database {
             .collect();
         Ok(items)
     }
+
+    pub fn list_all_valid(&self) -> Result<Vec<ImageRecord>> {
+        let conn = self.conn.lock().expect("db lock poisoned");
+        let mut stmt = conn.prepare(
+            "SELECT id, COALESCE(dir, ''), url, COALESCE(create_time, 0), COALESCE(update_time, 0), COALESCE(valid, 1), COALESCE(sha1, '')
+             FROM image_items WHERE valid = 1 ORDER BY create_time DESC",
+        )?;
+        let items = stmt
+            .query_map([], |row| {
+                Ok(ImageRecord {
+                    id: row.get(0)?,
+                    dir: row.get(1)?,
+                    url: row.get(2)?,
+                    create_time: row.get(3)?,
+                    update_time: row.get(4)?,
+                    valid: row.get::<_, i64>(5)? != 0,
+                    sha1: row.get(6)?,
+                })
+            })?
+            .filter_map(|r| r.ok())
+            .collect();
+        Ok(items)
+    }
 }
 
 #[cfg(test)]

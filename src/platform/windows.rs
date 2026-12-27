@@ -83,6 +83,11 @@ pub fn open_directory(path: &Path) {
     let _ = Command::new("explorer").arg(path).spawn();
 }
 
+pub fn reveal_file(path: &Path) {
+    let arg = format!("/select,{}", path.display());
+    let _ = Command::new("explorer").arg(arg).spawn();
+}
+
 fn shell_tray_ready() -> bool {
     for class_name in ["Shell_TrayWnd", "Shell_SecondaryTrayWnd"] {
         let wide = to_wide_null(class_name);

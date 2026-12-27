@@ -39,3 +39,10 @@ pub fn set_dock_visible(visible: bool) {
 pub fn open_directory(path: &Path) {
     let _ = std::process::Command::new("open").arg(path).spawn();
 }
+
+pub fn reveal_file(path: &Path) {
+    let _ = std::process::Command::new("open")
+        .arg("-R")
+        .arg(path)
+        .spawn();
+}

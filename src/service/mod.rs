@@ -1,6 +1,7 @@
 pub mod auto_updater;
 pub mod image_cache;
 
+use crate::config;
 use crate::db::Database;
 use crate::service::auto_updater::AutoUpdater;
 use crate::settings::{FieldChanged, Settings, SettingsEvent, SettingsPatch, SettingsStore};
@@ -10,9 +11,15 @@ use anyhow::Result;
 use reqwest::Client;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::runtime::Runtime;
 use tokio::sync::{broadcast, Semaphore};
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct CacheStats {
+    pub image_count: usize,
+    pub total_bytes: u64,
+}
 
 #[derive(Debug, Clone)]
 pub struct LocalImageEntry {
@@ -41,6 +48,7 @@ impl AppService {
         );
 
         let client = Client::builder()
+            .connect_timeout(Duration::from_secs(8))
             .timeout(Duration::from_secs(30))
             .user_agent("DailyWallpaper/0.3 (GPUI)")
             .build()?;
@@ -86,20 +94,44 @@ impl AppService {
 
     pub async fn fetch_today(&self) -> Result<ImageItem> {
         let current = self.settings.get();
-        source::get_today(&self.client, current.effective_source()).await
+        let src = current.effective_source().to_string();
+        let started = Instant::now();
+        let res = source::get_today(&self.client, &src).await;
+        match &res {
+            Ok(_) => tracing::info!("fetch_today ({src}) 完成，耗时 {}ms", started.elapsed().as_millis()),
+            Err(err) => tracing::warn!(
+                "fetch_today ({src}) 失败 ({}ms): {err}",
+                started.elapsed().as_millis()
+            ),
+        }
+        res
     }
 
     pub async fn fetch_archive(&self, current_page: usize, page_size: usize) -> Result<ArchiveResponse> {
         let current = self.settings.get();
-        source::get_archive(
+        let src = current.effective_source().to_string();
+        let started = Instant::now();
+        let res = source::get_archive(
             &self.client,
-            current.effective_source(),
+            &src,
             ArchiveParam {
                 current: current_page,
                 page_size,
             },
         )
-        .await
+        .await;
+        match &res {
+            Ok(resp) => tracing::info!(
+                "fetch_archive ({src}, page={current_page}) 完成: {} 条，耗时 {}ms",
+                resp.items.len(),
+                started.elapsed().as_millis()
+            ),
+            Err(err) => tracing::warn!(
+                "fetch_archive ({src}, page={current_page}) 失败 ({}ms): {err}",
+                started.elapsed().as_millis()
+            ),
+        }
+        res
     }
 
     pub async fn resolve_thumbnail(&self, url: &str) -> Result<PathBuf> {
@@ -110,6 +142,24 @@ impl AppService {
 
     pub async fn resolve_original(&self, url: &str) -> Result<PathBuf> {
         image_cache::get_or_download(&self.client, &self.db, url).await
+    }
+
+    pub fn cached_original_path(&self, url: &str) -> Option<PathBuf> {
+        let trimmed = url.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let maybe_local = PathBuf::from(trimmed);
+        if maybe_local.is_file() {
+            return Some(maybe_local);
+        }
+        if let Ok(Some(rec)) = self.db.find_valid_by_url(trimmed) {
+            let p = PathBuf::from(&rec.dir);
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+        None
     }
 
     pub async fn ensure_local_thumbnail(&self, original: PathBuf) -> Result<PathBuf> {
@@ -154,4 +204,110 @@ impl AppService {
         })?;
         Ok(())
     }
+
+    pub async fn delete_local_wallpaper(&self, url: String, original_path: PathBuf) -> Result<()> {
+        let db = self.db.clone();
+        tokio::task::spawn_blocking(move || {
+            if let Ok(Some(rec)) = db.find_valid_by_url(&url) {
+                let _ = db.mark_invalid(rec.id);
+            }
+            if let Some(thumb) = image_cache::existing_thumbnail_path(&original_path) {
+                let _ = std::fs::remove_file(thumb);
+            }
+            if original_path.is_file() {
+                let _ = std::fs::remove_file(&original_path);
+            }
+            Ok(())
+        })
+        .await?
+    }
+
+    /// Compute total cached wallpaper count (valid files) and total bytes under `images/` (including thumbnails).
+    pub async fn cache_stats(&self) -> Result<CacheStats> {
+        let db = self.db.clone();
+        tokio::task::spawn_blocking(move || {
+            let records = db.list_all_valid().unwrap_or_default();
+            let image_count = records
+                .iter()
+                .filter(|r| PathBuf::from(&r.dir).is_file())
+                .count();
+            let total_bytes = dir_total_bytes(&config::images_dir());
+            Ok(CacheStats {
+                image_count,
+                total_bytes,
+            })
+        })
+        .await?
+    }
+
+    /// Remove cached wallpapers beyond `keep_latest` most recent entries, always preserving
+    /// the currently applied wallpaper. Returns the number of removed wallpapers.
+    pub async fn prune_cache(&self, keep_latest: usize) -> Result<usize> {
+        let db = self.db.clone();
+        let current_image = self.settings.get().current_image;
+        tokio::task::spawn_blocking(move || {
+            let records = db.list_all_valid()?;
+            let mut kept = 0usize;
+            let mut removed = 0usize;
+
+            for rec in records {
+                let orig = PathBuf::from(&rec.dir);
+                let is_current = !current_image.is_empty()
+                    && (rec.url == current_image || rec.dir == current_image);
+
+                if is_current {
+                    if orig.is_file() {
+                        kept += 1;
+                    }
+                    continue;
+                }
+
+                if orig.is_file() && kept < keep_latest {
+                    kept += 1;
+                    continue;
+                }
+
+                let _ = db.mark_invalid(rec.id);
+                if let Some(thumb) = image_cache::existing_thumbnail_path(&orig) {
+                    let _ = std::fs::remove_file(thumb);
+                }
+                if orig.is_file() {
+                    let _ = std::fs::remove_file(&orig);
+                    removed += 1;
+                }
+            }
+
+            // Also clean up orphan thumbnails whose original file no longer exists
+            let thumbs_dir = config::images_dir().join("thumbs");
+            if keep_latest == 0 {
+                if let Ok(entries) = std::fs::read_dir(&thumbs_dir) {
+                    for entry in entries.flatten() {
+                        let p = entry.path();
+                        if p.is_file() {
+                            let _ = std::fs::remove_file(p);
+                        }
+                    }
+                }
+            }
+
+            Ok(removed)
+        })
+        .await?
+    }
+}
+
+fn dir_total_bytes(dir: &std::path::Path) -> u64 {
+    let mut total = 0u64;
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            total += dir_total_bytes(&path);
+        } else if let Ok(meta) = entry.metadata() {
+            total += meta.len();
+        }
+    }
+    total
 }

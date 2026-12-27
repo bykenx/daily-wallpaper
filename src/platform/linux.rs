@@ -59,6 +59,12 @@ pub fn open_directory(path: &Path) {
     let _ = Command::new("xdg-open").arg(path).spawn();
 }
 
+pub fn reveal_file(path: &Path) {
+    if let Some(parent) = path.parent() {
+        open_directory(parent);
+    }
+}
+
 fn xdg_config_dir() -> PathBuf {
     if let Ok(dir) = std::env::var("XDG_CONFIG_HOME") {
         if !dir.is_empty() {
