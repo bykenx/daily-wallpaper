@@ -7,6 +7,11 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 use windows::core::PCWSTR;
+use windows::Win32::Foundation::RPC_E_CHANGED_MODE;
+use windows::Win32::System::Com::{
+    CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_APARTMENTTHREADED,
+};
+use windows::Win32::UI::Shell::{DesktopWallpaper, IDesktopWallpaper, DWPOS_FILL};
 use windows::Win32::UI::WindowsAndMessaging::{
     FindWindowW, SystemParametersInfoW, SPIF_SENDCHANGE, SPIF_UPDATEINIFILE, SPI_SETDESKWALLPAPER,
 };
@@ -21,7 +26,72 @@ fn to_wide_null(s: &str) -> Vec<u16> {
         .collect()
 }
 
-pub fn set_wallpaper(path: &Path) -> Result<()> {
+/// Normalize path (strip `\\?\` verbatim prefix) and convert non-standard formats
+/// (such as `.webp`) to standard JPEG so Windows Explorer persists the wallpaper across reboots.
+fn prepare_windows_wallpaper_path(path: &Path) -> Result<PathBuf> {
+    let abs = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let s = abs.to_string_lossy();
+    let clean = PathBuf::from(s.strip_prefix(r"\\?\").unwrap_or(&s));
+
+    let ext = clean
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .unwrap_or_default();
+
+    if matches!(ext.as_str(), "jpg" | "jpeg" | "png" | "bmp") {
+        return Ok(clean);
+    }
+
+    let stem = clean
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("wallpaper");
+    let converted = clean.with_file_name(format!("{stem}_win.jpg"));
+    if !converted.is_file() {
+        let img = image::open(&clean)?;
+        img.to_rgb8().save(&converted)?;
+    }
+    Ok(converted)
+}
+
+struct ComGuard(bool);
+
+impl Drop for ComGuard {
+    fn drop(&mut self) {
+        if self.0 {
+            unsafe {
+                CoUninitialize();
+            }
+        }
+    }
+}
+
+fn set_wallpaper_via_com(path: &Path) -> Result<()> {
+    let wide = to_wide_null(&path.to_string_lossy());
+    unsafe {
+        let hr = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let should_uninit = if hr.is_ok() {
+            true
+        } else if hr == RPC_E_CHANGED_MODE {
+            false
+        } else {
+            return Err(anyhow!("CoInitializeEx failed: {hr:?}"));
+        };
+        let _guard = ComGuard(should_uninit);
+
+        let desktop: IDesktopWallpaper = CoCreateInstance(&DesktopWallpaper, None, CLSCTX_ALL)
+            .map_err(|e| anyhow!("CoCreateInstance(DesktopWallpaper) failed: {e}"))?;
+
+        let _ = desktop.SetPosition(DWPOS_FILL);
+        desktop
+            .SetWallpaper(PCWSTR::null(), PCWSTR(wide.as_ptr()))
+            .map_err(|e| anyhow!("IDesktopWallpaper::SetWallpaper failed: {e}"))?;
+    }
+    Ok(())
+}
+
+fn set_wallpaper_via_spi(path: &Path) -> Result<()> {
     let wide = to_wide_null(&path.to_string_lossy());
     unsafe {
         SystemParametersInfoW(
@@ -31,6 +101,15 @@ pub fn set_wallpaper(path: &Path) -> Result<()> {
             SPIF_UPDATEINIFILE | SPIF_SENDCHANGE,
         )
         .map_err(|e| anyhow!("SystemParametersInfoW failed: {e}"))?;
+    }
+    Ok(())
+}
+
+pub fn set_wallpaper(path: &Path) -> Result<()> {
+    let effective = prepare_windows_wallpaper_path(path)?;
+    if let Err(err) = set_wallpaper_via_com(&effective) {
+        tracing::warn!("IDesktopWallpaper 失败，回退至 SystemParametersInfoW: {err}");
+        set_wallpaper_via_spi(&effective)?;
     }
     Ok(())
 }
