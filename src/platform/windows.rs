@@ -1,0 +1,216 @@
+use anyhow::{anyhow, Result};
+use std::ffi::OsStr;
+use std::fs;
+use std::os::windows::ffi::OsStrExt;
+use std::os::windows::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{Duration, Instant};
+use windows::core::PCWSTR;
+use windows::Win32::UI::WindowsAndMessaging::{
+    FindWindowW, SystemParametersInfoW, SPIF_SENDCHANGE, SPIF_UPDATEINIFILE, SPI_SETDESKWALLPAPER,
+};
+
+const SCHEDULED_TASK_NAME: &str = "DailyWallpaper_com.bykenx.daily-wallpaper";
+const CREATE_NO_WINDOW: u32 = 0x08000000;
+
+fn to_wide_null(s: &str) -> Vec<u16> {
+    OsStr::new(s)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect()
+}
+
+pub fn set_wallpaper(path: &Path) -> Result<()> {
+    let wide = to_wide_null(&path.to_string_lossy());
+    unsafe {
+        SystemParametersInfoW(
+            SPI_SETDESKWALLPAPER,
+            0,
+            Some(wide.as_ptr() as *mut _),
+            SPIF_UPDATEINIFILE | SPIF_SENDCHANGE,
+        )
+        .map_err(|e| anyhow!("SystemParametersInfoW failed: {e}"))?;
+    }
+    Ok(())
+}
+
+pub fn set_start_at_login(start_at_login: bool) -> bool {
+    if start_at_login {
+        let Ok(exe) = resolved_executable() else {
+            tracing::warn!("[autostart] could not resolve executable");
+            return false;
+        };
+        if let Err(err) = create_scheduled_task(&exe) {
+            tracing::warn!("[autostart] enable failed: {err}");
+            return false;
+        }
+        return true;
+    }
+
+    if !scheduled_task_exists() {
+        return true;
+    }
+    if let Err(err) = delete_scheduled_task() {
+        tracing::warn!("[autostart] disable failed: {err}");
+        return false;
+    }
+    true
+}
+
+pub fn prepare_tray_environment() {
+    if shell_tray_ready() {
+        std::thread::sleep(Duration::from_millis(500));
+        return;
+    }
+
+    tracing::info!("[tray] waiting for Windows shell to initialize...");
+    let deadline = Instant::now() + Duration::from_secs(120);
+    while Instant::now() < deadline {
+        if shell_tray_ready() {
+            std::thread::sleep(Duration::from_secs(3));
+            tracing::info!("[tray] Windows shell is ready");
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    tracing::warn!("[tray] Windows shell wait timed out, continuing anyway");
+}
+
+pub fn set_dock_visible(_visible: bool) {}
+
+pub fn open_directory(path: &Path) {
+    let _ = Command::new("explorer").arg(path).spawn();
+}
+
+fn shell_tray_ready() -> bool {
+    for class_name in ["Shell_TrayWnd", "Shell_SecondaryTrayWnd"] {
+        let wide = to_wide_null(class_name);
+        let hwnd = unsafe { FindWindowW(PCWSTR(wide.as_ptr()), PCWSTR::null()) };
+        if let Ok(h) = hwnd {
+            if !h.0.is_null() {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn schtasks_exe() -> PathBuf {
+    if let Ok(root) = std::env::var("SystemRoot").or_else(|_| std::env::var("windir")) {
+        let p = PathBuf::from(root).join("System32").join("schtasks.exe");
+        if p.is_file() {
+            return p;
+        }
+    }
+    PathBuf::from("schtasks.exe")
+}
+
+fn resolved_executable() -> Result<PathBuf> {
+    let exe = std::env::current_exe()?;
+    Ok(fs::canonicalize(&exe).unwrap_or(exe))
+}
+
+fn current_user_id() -> Result<String> {
+    let domain = std::env::var("USERDOMAIN").unwrap_or_default();
+    let user = std::env::var("USERNAME")?;
+    if domain.is_empty() {
+        Ok(user)
+    } else {
+        Ok(format!("{domain}\\{user}"))
+    }
+}
+
+fn xml_escape(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
+}
+
+fn scheduled_task_xml(exe: &Path, user_id: &str) -> String {
+    let exe_str = xml_escape(&exe.to_string_lossy());
+    let work_dir = xml_escape(&exe.parent().unwrap_or(Path::new(".")).to_string_lossy());
+    let uid = xml_escape(user_id);
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo>
+    <Description>Daily Wallpaper autostart</Description>
+  </RegistrationInfo>
+  <Triggers>
+    <LogonTrigger>
+      <Enabled>true</Enabled>
+      <Delay>PT10S</Delay>
+      <UserId>{uid}</UserId>
+    </LogonTrigger>
+  </Triggers>
+  <Principals>
+    <Principal id="Author">
+      <UserId>{uid}</UserId>
+      <LogonType>InteractiveToken</LogonType>
+      <RunLevel>LeastPrivilege</RunLevel>
+    </Principal>
+  </Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <AllowHardTerminate>true</AllowHardTerminate>
+    <StartWhenAvailable>false</StartWhenAvailable>
+    <Enabled>true</Enabled>
+    <Hidden>false</Hidden>
+    <RunOnlyIfIdle>false</RunOnlyIfIdle>
+    <WakeToRun>false</WakeToRun>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <Priority>7</Priority>
+  </Settings>
+  <Actions Context="Author">
+    <Exec>
+      <Command>{exe_str}</Command>
+      <Arguments>--background</Arguments>
+      <WorkingDirectory>{work_dir}</WorkingDirectory>
+    </Exec>
+  </Actions>
+</Task>"#
+    )
+}
+
+fn write_utf16_xml(path: &Path, content: &str) -> Result<()> {
+    let mut bytes = vec![0xFFu8, 0xFEu8];
+    for unit in content.encode_utf16() {
+        bytes.extend_from_slice(&unit.to_le_bytes());
+    }
+    fs::write(path, bytes)?;
+    Ok(())
+}
+
+fn run_schtasks(args: &[&str]) -> Result<()> {
+    let output = Command::new(schtasks_exe())
+        .args(args)
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()?;
+    if !output.status.success() {
+        return Err(anyhow!("schtasks exited with {}", output.status));
+    }
+    Ok(())
+}
+
+fn scheduled_task_exists() -> bool {
+    run_schtasks(&["/Query", "/TN", SCHEDULED_TASK_NAME, "/FO", "LIST"]).is_ok()
+}
+
+fn create_scheduled_task(exe: &Path) -> Result<()> {
+    let user_id = current_user_id()?;
+    let xml_path = std::env::temp_dir().join(format!("{SCHEDULED_TASK_NAME}.xml"));
+    write_utf16_xml(&xml_path, &scheduled_task_xml(exe, &user_id))?;
+    let xml_str = xml_path.to_string_lossy().into_owned();
+    let res = run_schtasks(&["/Create", "/TN", SCHEDULED_TASK_NAME, "/XML", &xml_str, "/F"]);
+    let _ = fs::remove_file(&xml_path);
+    res
+}
+
+fn delete_scheduled_task() -> Result<()> {
+    run_schtasks(&["/Delete", "/TN", SCHEDULED_TASK_NAME, "/F"])
+}

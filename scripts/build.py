@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
-"""Cross-platform build script for daily-wallpaper."""
+"""Cross-platform build script for daily-wallpaper (GPUI / Rust)."""
 
 from __future__ import annotations
 
 import argparse
-import os
 import platform
 import shutil
 import subprocess
@@ -14,12 +13,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 ASSETS_DIR = ROOT / "assets"
-FRONTEND_DIR = ROOT / "frontend"
 DIST_DIR = ROOT / "dist"
 APP_NAME = "Daily Wallpaper"
 BUNDLE_NAME = "com.bykenx.daily-wallpaper"
 EXEC_NAME = "daily_wallpaper"
-GO_TARGET = "./cmd/daily-wallpaper"
 APP_ICON_SIZES = [
     ("16", "16x16"),
     ("32", "16x16@2x"),
@@ -33,10 +30,15 @@ APP_ICON_SIZES = [
     ("1024", "512x512@2x"),
 ]
 
+MACOS_TARGETS = {
+    "arm64": "aarch64-apple-darwin",
+    "amd64": "x86_64-apple-darwin",
+}
 
-def run(command: list[str], *, cwd: Path = ROOT, env: dict[str, str] | None = None) -> None:
+
+def run(command: list[str], *, cwd: Path = ROOT) -> None:
     print("+", " ".join(command))
-    subprocess.run(command, cwd=cwd, env=env, check=True)
+    subprocess.run(command, cwd=cwd, check=True)
 
 
 def require(command: str) -> str:
@@ -50,60 +52,34 @@ def version() -> str:
     return (ROOT / "version.txt").read_text().strip()
 
 
-def npm_command() -> str:
-    for command in ("pnpm", "npm", "yarn"):
-        path = shutil.which(command)
-        if path is not None:
-            return path
-    raise SystemExit("Missing Node.js package manager: pnpm, npm, or yarn")
-
-
 def clean_dist() -> None:
     if DIST_DIR.exists():
         shutil.rmtree(DIST_DIR)
     DIST_DIR.mkdir(parents=True)
 
 
-def copy_static(target: Path) -> None:
-    source = FRONTEND_DIR / "dist"
-    if not source.exists():
-        raise SystemExit(f"Frontend build output not found: {source}")
-    if target.exists():
-        shutil.rmtree(target)
-    shutil.copytree(source, target)
+def cargo_build_release(target: str | None = None) -> Path:
+    command = ["cargo", "build", "--release"]
+    if target:
+        command.extend(["--target", target])
+    run(command)
 
-
-def build_frontend() -> None:
-    npm = npm_command()
-    run([npm, "install"], cwd=FRONTEND_DIR)
-    run([npm, "run", "build"], cwd=FRONTEND_DIR)
-
-
-def go_build(
-    output: Path,
-    *,
-    goos: str,
-    goarch: str,
-    cgo_enabled: str | None = None,
-    ldflags: str | None = None,
-) -> None:
-    output.parent.mkdir(parents=True, exist_ok=True)
-    env = os.environ.copy()
-    env.update({"GOOS": goos, "GOARCH": goarch})
-    if cgo_enabled is not None:
-        env["CGO_ENABLED"] = cgo_enabled
-    command = ["go", "build", "-o", str(output)]
-    if ldflags:
-        command.append(f"-ldflags={ldflags}")
-    command.append(GO_TARGET)
-    run(command, env=env)
+    exe_suffix = ".exe" if current_platform() == "windows" else ""
+    if target:
+        return ROOT / "target" / target / "release" / f"{EXEC_NAME}{exe_suffix}"
+    return ROOT / "target" / "release" / f"{EXEC_NAME}{exe_suffix}"
 
 
 def archive(source: Path, output: Path) -> None:
-    require("7z")
-    if output.exists():
-        output.unlink()
-    run(["7z", "a", str(output), source.name], cwd=source.parent)
+    if shutil.which("7z"):
+        if output.exists():
+            output.unlink()
+        run(["7z", "a", str(output), source.name], cwd=source.parent)
+    else:
+        zip_output = output.with_suffix(".zip")
+        if zip_output.exists():
+            zip_output.unlink()
+        shutil.make_archive(str(zip_output.with_suffix("")), "zip", source.parent, source.name)
 
 
 def plist_template(app_version: str) -> str:
@@ -134,14 +110,23 @@ def plist_template(app_version: str) -> str:
 """
 
 
+def host_arch() -> str:
+    machine = platform.machine().lower()
+    if machine in ("arm64", "aarch64"):
+        return "arm64"
+    return "amd64"
+
+
 def build_macos(arches: list[str]) -> None:
-    require("svg2png")
-    require("iconutil")
     require("codesign")
-    build_frontend()
     clean_dist()
     app_version = version()
+    has_svg2png = shutil.which("svg2png") is not None and shutil.which("iconutil") is not None
+
     for arch in arches:
+        target = None if arch == host_arch() else MACOS_TARGETS[arch]
+        built_bin = cargo_build_release(target)
+
         arch_dir = DIST_DIR / arch
         package_dir = arch_dir / f"{APP_NAME}.app"
         contents_dir = package_dir / "Contents"
@@ -152,54 +137,48 @@ def build_macos(arches: list[str]) -> None:
 
         (contents_dir / "Info.plist").write_text(plist_template(app_version))
 
-        iconset = resources_dir / "AppIcon.iconset"
-        iconset.mkdir()
-        for size, label in APP_ICON_SIZES:
-            run(
-                [
-                    "svg2png",
-                    "-w",
-                    size,
-                    "-h",
-                    size,
-                    str(ASSETS_DIR / "AppIcon.svg"),
-                    str(iconset / f"icon_{label}.png"),
-                ]
-            )
-        run(["iconutil", "-c", "icns", str(iconset)])
-        shutil.rmtree(iconset)
+        if has_svg2png:
+            iconset = resources_dir / "AppIcon.iconset"
+            iconset.mkdir()
+            for size, label in APP_ICON_SIZES:
+                run(
+                    [
+                        "svg2png",
+                        "-w",
+                        size,
+                        "-h",
+                        size,
+                        str(ASSETS_DIR / "AppIcon.svg"),
+                        str(iconset / f"icon_{label}.png"),
+                    ]
+                )
+            run(["iconutil", "-c", "icns", str(iconset)])
+            shutil.rmtree(iconset)
 
         executable = executable_dir / EXEC_NAME
-        go_build(executable, goos="darwin", goarch=arch, cgo_enabled="1")
-        copy_static(resources_dir / "static")
+        shutil.copy2(built_bin, executable)
         run(["codesign", "--force", "--sign", "-", str(executable)])
         run(["codesign", "--force", "--sign", "-", str(package_dir)])
         archive(package_dir, DIST_DIR / f"daily-wallpaper-mac-{arch}-v{app_version}.7z")
 
 
 def build_linux(arch: str) -> None:
-    build_frontend()
     clean_dist()
     app_version = version()
+    built_bin = cargo_build_release()
     package_dir = DIST_DIR / "daily_wallpaper"
-    go_build(package_dir / f"daily_wallpaper_linux_{arch}", goos="linux", goarch=arch)
-    copy_static(package_dir / "static")
+    package_dir.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(built_bin, package_dir / f"daily_wallpaper_linux_{arch}")
     archive(package_dir, DIST_DIR / f"daily-wallpaper-linux-{arch}-v{app_version}.7z")
 
 
 def build_windows(arch: str) -> None:
-    build_frontend()
     clean_dist()
     app_version = version()
+    built_bin = cargo_build_release()
     package_dir = DIST_DIR / "daily_wallpaper"
-    go_build(
-        package_dir / "daily_wallpaper.exe",
-        goos="windows",
-        goarch=arch,
-        ldflags="-H windowsgui",
-        cgo_enabled="1",
-    )
-    copy_static(package_dir / "static")
+    package_dir.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(built_bin, package_dir / "daily_wallpaper.exe")
     archive(package_dir, DIST_DIR / f"daily-wallpaper-windows-{arch}-v{app_version}.7z")
 
 
@@ -215,27 +194,32 @@ def current_platform() -> str:
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Build daily-wallpaper packages.")
+    parser = argparse.ArgumentParser(description="Build daily-wallpaper GPUI packages.")
     parser.add_argument(
         "--arch",
-        choices=("amd64", "arm64", "all"),
-        default="all",
-        help="target architecture; macOS defaults to all, other platforms use amd64 when all is selected",
+        choices=("amd64", "arm64", "host", "all"),
+        default="host",
+        help="target architecture (default: host)",
     )
     return parser.parse_args()
 
 
 def main() -> None:
-    require("go")
+    require("cargo")
     args = parse_args()
     target = current_platform()
     if target == "darwin":
-        arches = ["amd64", "arm64"] if args.arch == "all" else [args.arch]
+        if args.arch == "all":
+            arches = ["amd64", "arm64"]
+        elif args.arch == "host":
+            arches = [host_arch()]
+        else:
+            arches = [args.arch]
         build_macos(arches)
     elif target == "linux":
-        build_linux("amd64" if args.arch == "all" else args.arch)
+        build_linux(host_arch() if args.arch in ("host", "all") else args.arch)
     elif target == "windows":
-        build_windows("amd64" if args.arch == "all" else args.arch)
+        build_windows(host_arch() if args.arch in ("host", "all") else args.arch)
     else:
         raise SystemExit(f"Unsupported platform: {target}")
 
