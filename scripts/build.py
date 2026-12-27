@@ -117,11 +117,70 @@ def host_arch() -> str:
     return "amd64"
 
 
+def generate_macos_icns(resources_dir: Path) -> None:
+    require("iconutil")
+    iconset = resources_dir / "AppIcon.iconset"
+    if iconset.exists():
+        shutil.rmtree(iconset)
+    iconset.mkdir(parents=True)
+
+    svg_path = ASSETS_DIR / "AppIcon.svg"
+    png_path = ASSETS_DIR / "AppIcon.png"
+
+    if shutil.which("svg2png") and svg_path.exists():
+        for size, label in APP_ICON_SIZES:
+            run(
+                [
+                    "svg2png",
+                    "-w",
+                    size,
+                    "-h",
+                    size,
+                    str(svg_path),
+                    str(iconset / f"icon_{label}.png"),
+                ]
+            )
+    elif shutil.which("rsvg-convert") and svg_path.exists():
+        for size, label in APP_ICON_SIZES:
+            run(
+                [
+                    "rsvg-convert",
+                    "-w",
+                    size,
+                    "-h",
+                    size,
+                    str(svg_path),
+                    "-o",
+                    str(iconset / f"icon_{label}.png"),
+                ]
+            )
+    elif shutil.which("sips") and png_path.exists():
+        for size, label in APP_ICON_SIZES:
+            run(
+                [
+                    "sips",
+                    "-z",
+                    size,
+                    size,
+                    str(png_path),
+                    "--out",
+                    str(iconset / f"icon_{label}.png"),
+                ]
+            )
+    else:
+        raise SystemExit(
+            "Unable to generate AppIcon.icns: need svg2png/rsvg-convert with AppIcon.svg, "
+            "or macOS sips with assets/AppIcon.png"
+        )
+
+    run(["iconutil", "-c", "icns", str(iconset)])
+    shutil.rmtree(iconset)
+
+
 def build_macos(arches: list[str]) -> None:
     require("codesign")
     clean_dist()
     app_version = version()
-    has_svg2png = shutil.which("svg2png") is not None and shutil.which("iconutil") is not None
 
     for arch in arches:
         target = None if arch == host_arch() else MACOS_TARGETS[arch]
@@ -136,24 +195,7 @@ def build_macos(arches: list[str]) -> None:
         executable_dir.mkdir(parents=True, exist_ok=True)
 
         (contents_dir / "Info.plist").write_text(plist_template(app_version))
-
-        if has_svg2png:
-            iconset = resources_dir / "AppIcon.iconset"
-            iconset.mkdir()
-            for size, label in APP_ICON_SIZES:
-                run(
-                    [
-                        "svg2png",
-                        "-w",
-                        size,
-                        "-h",
-                        size,
-                        str(ASSETS_DIR / "AppIcon.svg"),
-                        str(iconset / f"icon_{label}.png"),
-                    ]
-                )
-            run(["iconutil", "-c", "icns", str(iconset)])
-            shutil.rmtree(iconset)
+        generate_macos_icns(resources_dir)
 
         executable = executable_dir / EXEC_NAME
         shutil.copy2(built_bin, executable)
