@@ -1,8 +1,9 @@
 pub mod bing;
+pub mod spotlight;
 pub mod types;
-pub mod unsplash;
+pub mod wallhaven;
 
-use anyhow::{anyhow, Result};
+use anyhow::Result;
 use reqwest::Client;
 use types::{ArchiveParam, ArchiveResponse, ImageItem, SourceDescription};
 
@@ -14,8 +15,13 @@ pub fn descriptions() -> Vec<SourceDescription> {
             enabled: true,
         },
         SourceDescription {
-            name: "unsplash",
-            description: "Unsplash",
+            name: "spotlight",
+            description: "Windows 聚焦",
+            enabled: true,
+        },
+        SourceDescription {
+            name: "wallhaven",
+            description: "Wallhaven 精选",
             enabled: true,
         },
     ]
@@ -23,9 +29,9 @@ pub fn descriptions() -> Vec<SourceDescription> {
 
 pub async fn get_today(client: &Client, source_name: &str) -> Result<ImageItem> {
     match source_name {
-        "" | "bing" => bing::get_today(client).await,
-        "unsplash" => unsplash::get_today(client).await,
-        other => Err(anyhow!("未知壁纸源: {other}")),
+        "spotlight" => spotlight::get_today(client).await,
+        "wallhaven" => wallhaven::get_today(client).await,
+        _ => bing::get_today(client).await,
     }
 }
 
@@ -35,8 +41,8 @@ pub async fn get_archive(
     param: ArchiveParam,
 ) -> Result<ArchiveResponse> {
     match source_name {
-        "" | "bing" => bing::get_archive(client, param).await,
-        "unsplash" => unsplash::get_archive(client, param).await,
-        other => Err(anyhow!("未知壁纸源: {other}")),
+        "spotlight" => spotlight::get_archive(client, param).await,
+        "wallhaven" => wallhaven::get_archive(client, param).await,
+        _ => bing::get_archive(client, param).await,
     }
 }

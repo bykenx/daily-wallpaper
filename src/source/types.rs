@@ -48,6 +48,7 @@ impl ImageItem {
     }
 }
 
+#[allow(dead_code)]
 #[derive(Debug, Clone, Copy)]
 pub struct ArchiveParam {
     pub current: usize,
