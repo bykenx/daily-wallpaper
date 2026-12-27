@@ -8,7 +8,6 @@ use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, 
 #[cfg(not(target_os = "macos"))]
 const ICON_PNG_BYTES: &[u8] = include_bytes!("../../assets/icon.png");
 
-const MENU_OPEN_ID: &str = "open_window";
 const MENU_AUTOSTART_ID: &str = "toggle_autostart";
 const MENU_AUTO_UPDATE_ID: &str = "toggle_auto_update";
 const MENU_REFRESH_NOW_ID: &str = "refresh_now";
@@ -17,7 +16,6 @@ const MENU_QUIT_ID: &str = "quit_app";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrayCommand {
     OpenOrToggleWindow,
-    OpenWindow,
     ToggleAutoStart,
     ToggleAutoUpdate,
     RefreshTodayNow,
@@ -37,7 +35,6 @@ impl TrayController {
     ) -> Result<(Self, mpsc::Receiver<TrayCommand>)> {
         let (tx, rx) = mpsc::channel::<TrayCommand>();
 
-        let open_item = MenuItem::with_id(MENU_OPEN_ID, "打开每日壁纸", true, None);
         let autostart_item = CheckMenuItem::with_id(
             MENU_AUTOSTART_ID,
             "开机自启",
@@ -47,17 +44,15 @@ impl TrayController {
         );
         let auto_update_item = CheckMenuItem::with_id(
             MENU_AUTO_UPDATE_ID,
-            "每日一图（自动更新）",
+            "每日一图",
             true,
             auto_update,
             None,
         );
-        let refresh_item = MenuItem::with_id(MENU_REFRESH_NOW_ID, "立即更新今日壁纸", true, None);
+        let refresh_item = MenuItem::with_id(MENU_REFRESH_NOW_ID, "立即更新", true, None);
         let quit_item = MenuItem::with_id(MENU_QUIT_ID, "退出", true, None);
 
         let menu = Menu::new();
-        menu.append(&open_item)?;
-        menu.append(&PredefinedMenuItem::separator())?;
         menu.append(&autostart_item)?;
         menu.append(&auto_update_item)?;
         menu.append(&refresh_item)?;
@@ -99,7 +94,6 @@ impl TrayController {
         MenuEvent::set_event_handler(Some(Arc::new(move |event: MenuEvent| {
             let id: &MenuId = event.id();
             let cmd = match id.as_ref() {
-                MENU_OPEN_ID => Some(TrayCommand::OpenWindow),
                 MENU_AUTOSTART_ID => Some(TrayCommand::ToggleAutoStart),
                 MENU_AUTO_UPDATE_ID => Some(TrayCommand::ToggleAutoUpdate),
                 MENU_REFRESH_NOW_ID => Some(TrayCommand::RefreshTodayNow),

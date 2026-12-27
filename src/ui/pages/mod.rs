@@ -3,16 +3,23 @@ pub mod home;
 pub mod local;
 pub mod settings;
 
-use crate::source;
 use crate::ui::components::image_card::{render_wallpaper_card, WallpaperCardData};
+use crate::ui::palette::AppPalette;
+use crate::ui::preview::{PreviewRequest, PreviewSession};
+use gpui_kit::assets::IconName as AssetIcon;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::spinner::Spinner;
-use gpui_kit::component::{Sizable as _, Size};
+use gpui_kit::component::{Icon, Sizable as _, Size};
 use gpui_kit::prelude::*;
-use gpui_kit::{div, hsla, px, App, Window};
-use std::collections::HashMap;
+use gpui_kit::{div, px, AnyElement, App, Window};
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
+
+pub struct GridSelectionState<'a> {
+    pub select_mode: bool,
+    pub selected_ids: &'a HashSet<String>,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Page {
@@ -31,18 +38,17 @@ pub struct GalleryEntry {
     pub original_path: Option<PathBuf>,
 }
 
-pub fn source_display_name(name: &str) -> String {
-    source::descriptions()
-        .into_iter()
-        .find(|d| d.name == name)
-        .map(|d| d.description.to_string())
-        .unwrap_or_else(|| {
-            if name.is_empty() {
-                "Bing 每日壁纸".to_string()
-            } else {
-                name.to_string()
-            }
+pub fn entries_to_preview_session(entries: &[GalleryEntry], index: usize) -> PreviewSession {
+    let items = entries
+        .iter()
+        .map(|entry| PreviewRequest {
+            apply_url: entry.apply_url.clone(),
+            caption: entry.caption.clone(),
+            thumb_path: entry.thumb_path.clone(),
+            original_path: entry.original_path.clone(),
         })
+        .collect();
+    PreviewSession { items, index }
 }
 
 pub fn format_time_for_input(value: &str) -> String {
@@ -54,13 +60,32 @@ pub fn format_time_for_input(value: &str) -> String {
     }
 }
 
-pub fn compute_gallery_columns(window: &Window) -> usize {
+#[derive(Clone, Copy)]
+pub struct GalleryLayout {
+    pub columns: usize,
+    pub card_height: f32,
+}
+
+const SIDEBAR_WIDTH: f32 = 210.0;
+const CONTENT_HPADDING: f32 = 40.0;
+const GRID_GAP: f32 = 14.0;
+
+pub fn compute_gallery_layout(window: &Window) -> GalleryLayout {
     let viewport_w: f32 = window.viewport_size().width.into();
-    let content_w = (viewport_w - 210.0).max(400.0);
-    if content_w >= 860.0 {
+    let grid_w = (viewport_w - SIDEBAR_WIDTH - CONTENT_HPADDING).max(320.0);
+    let columns: usize = if grid_w >= 1220.0 {
+        4
+    } else if grid_w >= 820.0 {
         3
     } else {
         2
+    };
+    let total_gap = GRID_GAP * (columns.saturating_sub(1) as f32);
+    let card_w = ((grid_w - total_gap) / columns as f32).max(160.0);
+    let card_height = (card_w * 9.0 / 16.0).round();
+    GalleryLayout {
+        columns,
+        card_height,
     }
 }
 
@@ -69,35 +94,50 @@ pub fn render_gallery_grid(
     entries: &[GalleryEntry],
     current_image: &str,
     applying_urls: &HashMap<String, bool>,
-    columns: usize,
+    selection: Option<GridSelectionState<'_>>,
+    layout: GalleryLayout,
+    palette: AppPalette,
     empty_text: &'static str,
     loading: bool,
     end: bool,
     load_more_id: &'static str,
-    make_on_preview: impl Fn(&GalleryEntry) -> Rc<dyn Fn(&mut Window, &mut App)>,
+    make_extra_actions: impl Fn(&GalleryEntry) -> Vec<AnyElement>,
+    make_on_preview: impl Fn(usize) -> Rc<dyn Fn(&mut Window, &mut App)>,
     make_on_apply: impl Fn(&GalleryEntry) -> Rc<dyn Fn(&mut Window, &mut App)>,
     on_load_more: Rc<dyn Fn(&mut Window, &mut App)>,
 ) -> impl IntoElement {
-    let cols = columns.max(2);
-    let card_height = if cols >= 3 { 195.0 } else { 235.0 };
+    let cols = layout.columns.max(2);
+    let card_height = layout.card_height;
 
     let mut rows = Vec::new();
-    for chunk in entries.chunks(cols) {
-        let mut row = div().flex().gap(px(14.0)).w_full();
-        for entry in chunk {
+    for (row_idx, chunk) in entries.chunks(cols).enumerate() {
+        let mut row = div().flex().gap(px(GRID_GAP)).w_full();
+        for (col_idx, entry) in chunk.iter().enumerate() {
+            let global_idx = row_idx * cols + col_idx;
+            let selectable = selection.as_ref().map(|s| s.select_mode).unwrap_or(false);
+            let selected = selection
+                .as_ref()
+                .map(|s| s.selected_ids.contains(&entry.id))
+                .unwrap_or(false);
+
             let card_data = WallpaperCardData {
                 id: entry.id.clone(),
                 caption: entry.caption.clone(),
                 thumb_path: entry.thumb_path.clone(),
                 is_current: !entry.apply_url.is_empty() && current_image == entry.apply_url,
                 applying: applying_urls.get(&entry.apply_url).copied().unwrap_or(false),
+                selectable,
+                selected,
             };
-            let on_preview = make_on_preview(entry);
+            let extra_actions = make_extra_actions(entry);
+            let on_preview = make_on_preview(global_idx);
             let on_apply = make_on_apply(entry);
             row = row.child(
                 div().flex_1().min_w_0().child(render_wallpaper_card(
                     &card_data,
                     card_height,
+                    palette,
+                    extra_actions,
                     on_preview,
                     on_apply,
                 )),
@@ -119,47 +159,40 @@ pub fn render_gallery_grid(
                     .w_full()
                     .h(px(280.0))
                     .rounded(px(12.0))
-                    .bg(hsla(220.0 / 360.0, 0.16, 0.96, 1.0))
+                    .bg(palette.card_bg)
+                    .border_1()
+                    .border_color(palette.card_border)
                     .flex()
+                    .flex_col()
                     .items_center()
                     .justify_center()
-                    .text_sm()
-                    .text_color(hsla(220.0 / 360.0, 0.10, 0.48, 1.0))
-                    .child(empty_text),
+                    .gap(px(8.0))
+                    .text_color(palette.text_muted)
+                    .child(Icon::new(AssetIcon::Images).with_size(Size::Large))
+                    .child(div().text_sm().child(empty_text)),
             )
         })
         .children(rows)
-        .child(
-            div()
-                .w_full()
-                .py(px(10.0))
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(if loading {
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .text_xs()
-                        .text_color(hsla(220.0 / 360.0, 0.10, 0.48, 1.0))
-                        .child(Spinner::new().with_size(Size::Small))
-                        .child("加载中...")
-                        .into_any_element()
-                } else if !end && !entries.is_empty() {
-                    Button::new(load_more_id)
-                        .small()
-                        .label("加载更多")
-                        .on_click(move |_, window, cx| on_load_more(window, cx))
-                        .into_any_element()
-                } else if !entries.is_empty() {
-                    div()
-                        .text_xs()
-                        .text_color(hsla(220.0 / 360.0, 0.10, 0.56, 1.0))
-                        .child("已显示全部内容")
-                        .into_any_element()
-                } else {
-                    div().into_any_element()
-                }),
-        )
+        .when(loading || (!end && !entries.is_empty()), |this| {
+            this.child(
+                div()
+                    .w_full()
+                    .py(px(10.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(if loading {
+                        div()
+                            .text_color(palette.text_muted)
+                            .child(Spinner::new().with_size(Size::Small))
+                            .into_any_element()
+                    } else {
+                        Button::new(load_more_id)
+                            .small()
+                            .label("加载更多")
+                            .on_click(move |_, window, cx| on_load_more(window, cx))
+                            .into_any_element()
+                    }),
+            )
+        })
 }

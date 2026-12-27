@@ -2,8 +2,8 @@ use crate::service::AppService;
 use crate::settings::{FieldChanged, Settings};
 use crate::source::types::ImageItem;
 use crate::ui::components::image_card::{extract_copyright, render_rounded_image, short_card_title};
-use crate::ui::pages::format_time_for_input;
-use crate::ui::preview_window::PreviewRequest;
+use crate::ui::palette::AppPalette;
+use crate::ui::preview::{PreviewRequest, PreviewSession};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::spinner::Spinner;
@@ -171,9 +171,11 @@ impl HomePage {
 
 impl Render for HomePage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = AppPalette::from_window(window);
         let viewport_w: f32 = window.viewport_size().width.into();
         let content_w = (viewport_w - 250.0).max(320.0);
         let hero_h = (content_w * 9.0 / 16.0).round();
+
         let hero_section = if let Some(item) = &self.item {
             let apply_url = item.preferred_url(self.settings.quality_first).to_string();
             let full_caption = item.display_caption();
@@ -187,21 +189,18 @@ impl Render for HomePage {
             let apply_url_btn = apply_url.clone();
 
             let hero_border = if is_current {
-                hsla(211.0 / 360.0, 0.95, 0.52, 0.85)
+                palette.accent
             } else {
-                hsla(220.0 / 360.0, 0.14, 0.86, 0.9)
+                palette.card_border
             };
             let hero_placeholder = div()
                 .size_full()
                 .rounded(px(14.0))
                 .flex()
-                .flex_col()
                 .items_center()
                 .justify_center()
-                .gap_2()
-                .text_color(hsla(220.0 / 360.0, 0.10, 0.48, 1.0))
+                .text_color(palette.text_muted)
                 .child(Spinner::new().with_size(Size::Medium))
-                .child(div().text_xs().child("加载高清壁纸中..."))
                 .into_any_element();
 
             div()
@@ -218,12 +217,12 @@ impl Render for HomePage {
                         .rounded(px(14.0))
                         .on_click(cx.listener(move |_, _, _, cx| {
                             crate::ui::open_preview_window(
-                                PreviewRequest {
+                                PreviewSession::single(PreviewRequest {
                                     apply_url: preview_url.clone(),
                                     caption: preview_cap.clone(),
                                     thumb_path: preview_path.clone(),
                                     original_path: preview_path.clone(),
-                                },
+                                }),
                                 cx,
                             );
                         }))
@@ -231,22 +230,28 @@ impl Render for HomePage {
                             self.image_path.as_ref(),
                             14.0,
                             hero_border,
+                            palette.placeholder_bg,
                             hero_placeholder,
                         ))
                         .when(is_current, |this| {
                             this.child(
                                 div()
+                                    .id("today-current-badge")
                                     .absolute()
                                     .top(px(12.0))
                                     .left(px(12.0))
-                                    .px(px(10.0))
-                                    .py(px(4.0))
+                                    .w(px(24.0))
+                                    .h(px(24.0))
                                     .rounded_full()
-                                    .bg(hsla(211.0 / 360.0, 0.95, 0.50, 0.92))
+                                    .bg(palette.accent)
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
                                     .text_color(hsla(0.0, 0.0, 1.0, 1.0))
-                                    .text_xs()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .child("当前桌面壁纸"),
+                                    .tooltip(|window, cx| {
+                                        Tooltip::new("当前桌面壁纸").build(window, cx)
+                                    })
+                                    .child(Icon::new(IconName::Check).with_size(Size::XSmall)),
                             )
                         }),
                 )
@@ -256,9 +261,9 @@ impl Render for HomePage {
                         .px(px(16.0))
                         .py(px(14.0))
                         .rounded(px(12.0))
-                        .bg(hsla(220.0 / 360.0, 0.18, 0.97, 1.0))
+                        .bg(palette.card_bg)
                         .border_1()
-                        .border_color(hsla(220.0 / 360.0, 0.14, 0.90, 1.0))
+                        .border_color(palette.card_border)
                         .flex()
                         .items_center()
                         .justify_between()
@@ -281,7 +286,7 @@ impl Render for HomePage {
                                     div()
                                         .text_sm()
                                         .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(hsla(222.0 / 360.0, 0.35, 0.14, 1.0))
+                                        .text_color(palette.text_primary)
                                         .line_clamp(1)
                                         .text_ellipsis()
                                         .child(if title.is_empty() {
@@ -294,7 +299,7 @@ impl Render for HomePage {
                                     this.child(
                                         div()
                                             .text_xs()
-                                            .text_color(hsla(220.0 / 360.0, 0.10, 0.48, 1.0))
+                                            .text_color(palette.text_muted)
                                             .line_clamp(1)
                                             .text_ellipsis()
                                             .child(c),
@@ -311,12 +316,12 @@ impl Render for HomePage {
                                         .px(px(8.0))
                                         .py(px(3.0))
                                         .rounded(px(6.0))
-                                        .bg(hsla(220.0 / 360.0, 0.14, 0.92, 1.0))
+                                        .bg(palette.badge_bg)
                                         .text_xs()
                                         .font_weight(FontWeight::MEDIUM)
-                                        .text_color(hsla(220.0 / 360.0, 0.14, 0.38, 1.0))
+                                        .text_color(palette.text_secondary)
                                         .child(if self.settings.quality_first {
-                                            "UHD / 原图"
+                                            "4K"
                                         } else {
                                             "1080P"
                                         }),
@@ -340,26 +345,23 @@ impl Render for HomePage {
                 .w_full()
                 .h(px(hero_h))
                 .rounded(px(14.0))
-                .bg(hsla(220.0 / 360.0, 0.16, 0.95, 1.0))
+                .bg(palette.card_bg)
+                .border_1()
+                .border_color(palette.card_border)
                 .flex()
-                .flex_col()
                 .items_center()
                 .justify_center()
-                .gap_3()
+                .text_color(palette.text_muted)
                 .child(Spinner::new().with_size(Size::Large))
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(hsla(220.0 / 360.0, 0.10, 0.48, 1.0))
-                        .child("正在获取今日精选壁纸..."),
-                )
                 .into_any_element()
         } else {
             div()
                 .w_full()
                 .h(px(hero_h))
                 .rounded(px(14.0))
-                .bg(hsla(220.0 / 360.0, 0.16, 0.95, 1.0))
+                .bg(palette.card_bg)
+                .border_1()
+                .border_color(palette.card_border)
                 .flex()
                 .flex_col()
                 .items_center()
@@ -368,7 +370,7 @@ impl Render for HomePage {
                 .child(
                     div()
                         .text_sm()
-                        .text_color(hsla(220.0 / 360.0, 0.10, 0.48, 1.0))
+                        .text_color(palette.text_muted)
                         .child(
                             self.error
                                 .clone()
@@ -379,7 +381,7 @@ impl Render for HomePage {
                     Button::new("retry-today")
                         .primary()
                         .small()
-                        .label("重新获取")
+                        .label("重试")
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.load_today(window, cx);
                         })),
@@ -387,46 +389,10 @@ impl Render for HomePage {
                 .into_any_element()
         };
 
-        let status_strip = div()
-            .w_full()
-            .px(px(16.0))
-            .py(px(10.0))
-            .rounded(px(10.0))
-            .bg(hsla(220.0 / 360.0, 0.16, 0.97, 1.0))
-            .border_1()
-            .border_color(hsla(220.0 / 360.0, 0.14, 0.91, 1.0))
-            .flex()
-            .items_center()
-            .gap(px(18.0))
-            .text_xs()
-            .text_color(hsla(220.0 / 360.0, 0.10, 0.45, 1.0))
-            .child(format!(
-                "自动更新：{}",
-                if self.settings.auto_update {
-                    let t = format_time_for_input(&self.settings.time_to_update);
-                    if t.is_empty() {
-                        "已开启".to_string()
-                    } else {
-                        format!("每日 {t}")
-                    }
-                } else {
-                    "未开启".to_string()
-                }
-            ))
-            .child(format!(
-                "开机自启：{}",
-                if self.settings.auto_run_at_system_boot {
-                    "已开启"
-                } else {
-                    "未开启"
-                }
-            ));
-
         div()
             .flex()
             .flex_col()
             .gap(px(14.0))
             .child(hero_section)
-            .child(status_strip)
     }
 }

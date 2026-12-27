@@ -1,7 +1,9 @@
 use crate::service::AppService;
 use crate::settings::{FieldChanged, Settings};
-use crate::ui::pages::{compute_gallery_columns, render_gallery_grid, GalleryEntry};
-use crate::ui::preview_window::PreviewRequest;
+use crate::ui::pages::{
+    compute_gallery_layout, entries_to_preview_session, render_gallery_grid, GalleryEntry,
+};
+use crate::ui::palette::AppPalette;
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::prelude::*;
@@ -216,28 +218,28 @@ impl GalleryPage {
 
 impl Render for GalleryPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let columns = compute_gallery_columns(window);
+        let palette = AppPalette::from_window(window);
+        let layout = compute_gallery_layout(window);
         let entity = cx.entity().clone();
         let entity_more = entity.clone();
+        let entries_snapshot = self.items.clone();
 
         render_gallery_grid(
             &self.items,
             &self.settings.current_image,
             &self.applying_urls,
-            columns,
-            "暂无历史推荐图片",
+            None,
+            layout,
+            palette,
+            "暂无推荐壁纸",
             self.loading,
             self.end,
             "load-more-archive",
-            |entry| {
-                let req = PreviewRequest {
-                    apply_url: entry.apply_url.clone(),
-                    caption: entry.caption.clone(),
-                    thumb_path: entry.thumb_path.clone(),
-                    original_path: entry.original_path.clone(),
-                };
+            |_| Vec::new(),
+            move |idx| {
+                let session = entries_to_preview_session(&entries_snapshot, idx);
                 Rc::new(move |_, cx| {
-                    crate::ui::open_preview_window(req.clone(), cx);
+                    crate::ui::open_preview_window(session.clone(), cx);
                 })
             },
             move |entry| {

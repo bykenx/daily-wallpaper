@@ -2,7 +2,8 @@ pub mod about;
 pub mod components;
 pub mod main_view;
 pub mod pages;
-pub mod preview_window;
+pub mod palette;
+pub mod preview;
 pub mod tray;
 
 use crate::service::AppService;
@@ -10,7 +11,7 @@ use crate::settings::SettingsPatch;
 use crate::ui::about::AboutView;
 use crate::ui::main_view::MainView;
 use crate::ui::pages::settings::SettingsPage;
-use crate::ui::preview_window::{PreviewRequest, PreviewView};
+use crate::ui::preview::{PreviewSession, PreviewView};
 use crate::ui::tray::{TrayCommand, TrayController};
 use crate::{config, platform};
 use gpui_kit::component::input::{Copy, Cut, Paste, Redo, SelectAll, Undo};
@@ -282,10 +283,6 @@ fn trigger_refresh_today_wallpaper(cx: &mut App) {
 fn handle_tray_command(cmd: TrayCommand, cx: &mut App) -> bool {
     match cmd {
         TrayCommand::OpenOrToggleWindow => {
-            toggle_or_focus_window(cx);
-            false
-        }
-        TrayCommand::OpenWindow => {
             open_or_focus_window(cx);
             false
         }
@@ -330,29 +327,6 @@ fn handle_tray_command(cmd: TrayCommand, cx: &mut App) -> bool {
             true
         }
     }
-}
-
-fn toggle_or_focus_window(cx: &mut App) {
-    let existing = cx.global::<WindowState>().main_window.clone();
-    if let Some((handle, _)) = existing {
-        let is_open = handle
-            .update(cx, |_, window, cx| {
-                if window.is_window_active() {
-                    window.remove_window();
-                    cx.global_mut::<WindowState>().main_window = None;
-                } else {
-                    platform::set_dock_visible(true);
-                    window.activate_window();
-                }
-            })
-            .is_ok();
-        if is_open {
-            return;
-        }
-        cx.global_mut::<WindowState>().main_window = None;
-    }
-
-    open_or_focus_window(cx);
 }
 
 pub fn open_or_focus_window(cx: &mut App) {
@@ -432,7 +406,7 @@ pub fn open_settings_window(cx: &mut App) {
     }
 
     let service = cx.global::<WindowState>().service.clone();
-    let bounds = Bounds::centered(None, size(px(540.0), px(520.0)), cx);
+    let bounds = Bounds::centered(None, size(px(540.0), px(580.0)), cx);
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         titlebar: Some(TitlebarOptions {
@@ -475,13 +449,13 @@ pub fn open_settings_window(cx: &mut App) {
     .detach();
 }
 
-pub fn open_preview_window(req: PreviewRequest, cx: &mut App) {
+pub fn open_preview_window(session: PreviewSession, cx: &mut App) {
     if let Some((handle, entity)) = cx.global::<WindowState>().preview_window.clone() {
-        let req_clone = req.clone();
+        let session_clone = session.clone();
         let still_alive = handle
             .update(cx, |_, window, cx| {
                 entity.update(cx, |view, cx| {
-                    view.set_request(req_clone, cx);
+                    view.set_session(session_clone, cx);
                 });
                 platform::set_dock_visible(true);
                 window.activate_window();
@@ -512,8 +486,8 @@ pub fn open_preview_window(req: PreviewRequest, cx: &mut App) {
         state.dock_visible = true;
     }
     platform::set_dock_visible(true);
-    let task = gpui_kit::open_window(options, cx, move |_, cx| {
-        cx.new(|cx| PreviewView::new(service, req, cx))
+    let task = gpui_kit::open_window(options, cx, move |window, cx| {
+        cx.new(|cx| PreviewView::new(service, session, window, cx))
     });
 
     cx.spawn(async move |cx| {
