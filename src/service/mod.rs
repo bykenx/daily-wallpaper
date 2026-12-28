@@ -66,7 +66,7 @@ impl AppService {
         let client = Client::builder()
             .connect_timeout(Duration::from_secs(8))
             .timeout(Duration::from_secs(30))
-            .user_agent("DailyWallpaper/0.3 (GPUI)")
+            .user_agent(concat!("DailyWallpaper/", env!("CARGO_PKG_VERSION"), " (GPUI)"))
             .build()?;
 
         let settings = SettingsStore::init_default()?;

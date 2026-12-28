@@ -1278,7 +1278,7 @@ dependencies = [
 
 [[package]]
 name = "daily-wallpaper"
-version = "0.3.0"
+version = "2.0.0"
 dependencies = [
  "anyhow",
  "bitflags 2.13.2",
