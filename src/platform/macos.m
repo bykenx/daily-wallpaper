@@ -136,10 +136,18 @@ static BOOL installLaunchAgent(void)
     return launchctlLoadPlist(plistPath);
 }
 
+static BOOL isMacOSAtLeast(NSInteger majorVersion)
+{
+    NSOperatingSystemVersion ver = [[NSProcessInfo processInfo] operatingSystemVersion];
+    return ver.majorVersion >= majorVersion;
+}
+
 static BOOL registerLoginItemWithSMAppService(void)
 {
-    if (@available(macOS 13.0, *))
+    if (isMacOSAtLeast(13) && NSClassFromString(@"SMAppService") != nil)
     {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wunguarded-availability-new"
         NSError *err = nil;
         SMAppService *service = [SMAppService mainAppService];
         SMAppServiceStatus st = service.status;
@@ -149,6 +157,7 @@ static BOOL registerLoginItemWithSMAppService(void)
             return YES;
         if (err)
             NSLog(@"SMAppService register failed: %@", err);
+#pragma clang diagnostic pop
     }
     return NO;
 }
@@ -156,8 +165,10 @@ static BOOL registerLoginItemWithSMAppService(void)
 bool dw_set_start_at_login(bool startAtLogin)
 {
     @autoreleasepool {
-        if (@available(macOS 13.0, *))
+        if (isMacOSAtLeast(13) && NSClassFromString(@"SMAppService") != nil)
         {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wunguarded-availability-new"
             NSError *err = nil;
             SMAppService *service = [SMAppService mainAppService];
             if (startAtLogin)
@@ -173,6 +184,7 @@ bool dw_set_start_at_login(bool startAtLogin)
                 NSLog(@"SMAppService unregister failed: %@", err);
             removeLaunchAgentFiles();
             return ok == YES;
+#pragma clang diagnostic pop
         }
 
         if (startAtLogin)
@@ -352,7 +364,7 @@ bool dw_activate_pid(int32_t pid)
         {
             return false;
         }
-        if (@available(macOS 14.0, *))
+        if (isMacOSAtLeast(14))
         {
             return [app activateWithOptions:NSApplicationActivateAllWindows] == YES;
         }
