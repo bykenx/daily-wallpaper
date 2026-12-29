@@ -1,3 +1,7 @@
 [env]
 # Keep local builds and CI aligned on the same minimum macOS version (ignored on Windows/Linux).
 MACOSX_DEPLOYMENT_TARGET = "13.0"
+
+[target.'cfg(all(target_os = "windows", target_env = "msvc"))']
+# Statically link the MSVC C runtime so Windows builds do not require vcruntime140.dll.
+rustflags = ["-C", "target-feature=+crt-static"]

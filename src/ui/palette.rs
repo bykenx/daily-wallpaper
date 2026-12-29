@@ -39,12 +39,14 @@ impl AppPalette {
     }
 
     pub fn light() -> Self {
+        let sidebar_alpha = if cfg!(target_os = "macos") { 0.46 } else { 1.0 };
+        let surface_alpha = if cfg!(target_os = "macos") { 0.96 } else { 1.0 };
         Self {
             is_dark: false,
-            sidebar_bg: hsla(220.0 / 360.0, 0.16, 0.96, 0.46),
+            sidebar_bg: hsla(220.0 / 360.0, 0.16, 0.96, sidebar_alpha),
             sidebar_border: hsla(220.0 / 360.0, 0.14, 0.85, 0.65),
             content_bg: hsla(0.0, 0.0, 0.99, 1.0),
-            toolbar_bg: hsla(0.0, 0.0, 1.0, 0.96),
+            toolbar_bg: hsla(0.0, 0.0, 1.0, surface_alpha),
             hairline: hsla(220.0 / 360.0, 0.14, 0.90, 0.95),
             card_bg: hsla(0.0, 0.0, 1.0, 1.0),
             card_border: hsla(220.0 / 360.0, 0.14, 0.88, 0.95),
@@ -60,17 +62,19 @@ impl AppPalette {
             badge_bg: hsla(220.0 / 360.0, 0.16, 0.94, 1.0),
             segmented_bg: hsla(220.0 / 360.0, 0.16, 0.93, 1.0),
             segmented_active_bg: hsla(0.0, 0.0, 1.0, 1.0),
-            about_bg: hsla(0.0, 0.0, 0.98, 0.96),
+            about_bg: hsla(0.0, 0.0, 0.98, surface_alpha),
         }
     }
 
     pub fn dark() -> Self {
+        let sidebar_alpha = if cfg!(target_os = "macos") { 0.50 } else { 1.0 };
+        let surface_alpha = if cfg!(target_os = "macos") { 0.96 } else { 1.0 };
         Self {
             is_dark: true,
-            sidebar_bg: hsla(222.0 / 360.0, 0.14, 0.13, 0.50),
+            sidebar_bg: hsla(222.0 / 360.0, 0.14, 0.13, sidebar_alpha),
             sidebar_border: hsla(220.0 / 360.0, 0.12, 0.24, 0.65),
             content_bg: hsla(222.0 / 360.0, 0.14, 0.11, 1.0),
-            toolbar_bg: hsla(222.0 / 360.0, 0.14, 0.13, 0.96),
+            toolbar_bg: hsla(222.0 / 360.0, 0.14, 0.13, surface_alpha),
             hairline: hsla(220.0 / 360.0, 0.12, 0.20, 0.95),
             card_bg: hsla(222.0 / 360.0, 0.14, 0.15, 1.0),
             card_border: hsla(220.0 / 360.0, 0.12, 0.24, 0.95),
@@ -86,7 +90,7 @@ impl AppPalette {
             badge_bg: hsla(222.0 / 360.0, 0.14, 0.20, 1.0),
             segmented_bg: hsla(222.0 / 360.0, 0.14, 0.18, 1.0),
             segmented_active_bg: hsla(222.0 / 360.0, 0.14, 0.26, 1.0),
-            about_bg: hsla(222.0 / 360.0, 0.14, 0.14, 0.96),
+            about_bg: hsla(222.0 / 360.0, 0.14, 0.14, surface_alpha),
         }
     }
 }

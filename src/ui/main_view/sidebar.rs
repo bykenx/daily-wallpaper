@@ -37,7 +37,11 @@ impl MainView {
                 div()
                     .flex()
                     .flex_col()
-                    .pt(px(46.0))
+                    .pt(if cfg!(target_os = "macos") {
+                        px(46.0)
+                    } else {
+                        px(12.0)
+                    })
                     .px(px(12.0))
                     .gap(px(3.0))
                     .child(self.render_nav_item(Page::Home, "今日精选", IconName::Sun, palette, cx))
@@ -107,7 +111,12 @@ impl MainView {
                                 s.bg(palette.hover_bg).text_color(palette.text_primary)
                             })
                             .tooltip(|window, cx| {
-                                Tooltip::new("偏好设置 (⌘,)").build(window, cx)
+                                let tip = if cfg!(target_os = "macos") {
+                                    "偏好设置 (⌘,)"
+                                } else {
+                                    "偏好设置 (Ctrl+,)"
+                                };
+                                Tooltip::new(tip).build(window, cx)
                             })
                             .on_click(|_, _, cx| {
                                 crate::ui::open_settings_window(cx);

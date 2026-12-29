@@ -123,7 +123,14 @@ impl MainView {
                                 .hover(move |s| {
                                     s.bg(palette.hover_bg).text_color(palette.text_primary)
                                 })
-                                .tooltip(|window, cx| Tooltip::new("刷新 (⌘R)").build(window, cx))
+                                .tooltip(|window, cx| {
+                                    let tip = if cfg!(target_os = "macos") {
+                                        "刷新 (⌘R)"
+                                    } else {
+                                        "刷新 (Ctrl+R)"
+                                    };
+                                    Tooltip::new(tip).build(window, cx)
+                                })
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.refresh_active_page(window, cx);
                                 }))

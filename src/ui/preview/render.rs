@@ -1,4 +1,5 @@
 use super::PreviewView;
+use crate::ui::components::title_bar::render_window_title_bar;
 use crate::ui::palette::AppPalette;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::spinner::Spinner;
@@ -68,6 +69,9 @@ impl Render for PreviewView {
                     _ => {}
                 }
             }))
+            .when(!cfg!(target_os = "macos"), |this| {
+                this.child(render_window_title_bar("壁纸预览", palette))
+            })
             // Native image stage
             .child(
                 div()
@@ -75,7 +79,11 @@ impl Render for PreviewView {
                     .flex_1()
                     .min_h_0()
                     .w_full()
-                    .pt(px(34.0))
+                    .pt(if cfg!(target_os = "macos") {
+                        px(34.0)
+                    } else {
+                        px(14.0)
+                    })
                     .px(px(16.0))
                     .pb(px(12.0))
                     .flex()

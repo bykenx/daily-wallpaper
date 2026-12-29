@@ -3,11 +3,13 @@ mod toolbar;
 
 use crate::service::AppService;
 use crate::settings::{Settings, SettingsPatch};
+use crate::ui::components::title_bar::render_main_title_bar;
 use crate::ui::pages::gallery::GalleryPage;
 use crate::ui::pages::home::HomePage;
 use crate::ui::pages::local::LocalPage;
 use crate::ui::pages::Page;
 use crate::ui::palette::AppPalette;
+use gpui_kit::component::menu::AppMenuBar;
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{Theme, WindowExt as _};
 use gpui_kit::prelude::*;
@@ -21,6 +23,7 @@ pub struct MainView {
     pub(super) home_page: Entity<HomePage>,
     pub(super) gallery_page: Entity<GalleryPage>,
     pub(super) local_page: Entity<LocalPage>,
+    menu_bar: Option<Entity<AppMenuBar>>,
     _subs: Vec<Subscription>,
 }
 
@@ -40,6 +43,12 @@ impl MainView {
         let gallery_sub = cx.observe(&gallery_page, |_, _, cx| cx.notify());
         let local_sub = cx.observe(&local_page, |_, _, cx| cx.notify());
 
+        let menu_bar = if cfg!(target_os = "macos") {
+            None
+        } else {
+            Some(AppMenuBar::new(cx))
+        };
+
         let mut view = Self {
             service,
             page: Page::Home,
@@ -47,6 +56,7 @@ impl MainView {
             home_page,
             gallery_page,
             local_page,
+            menu_bar,
             _subs: vec![appearance_sub, home_sub, gallery_sub, local_sub],
         };
 
@@ -173,27 +183,39 @@ impl Render for MainView {
         div()
             .size_full()
             .flex()
+            .flex_col()
             .overflow_hidden()
-            .child(self.render_sidebar(palette, cx))
+            .when_some(self.menu_bar.clone(), |this, menu_bar| {
+                this.child(render_main_title_bar(menu_bar, palette))
+            })
             .child(
                 div()
                     .flex_1()
-                    .min_w_0()
-                    .h_full()
+                    .min_h_0()
+                    .w_full()
                     .flex()
-                    .flex_col()
-                    .bg(palette.content_bg)
-                    .child(self.render_toolbar(palette, cx))
+                    .overflow_hidden()
+                    .child(self.render_sidebar(palette, cx))
                     .child(
                         div()
-                            .id("main-scroll-area")
                             .flex_1()
-                            .min_h_0()
-                            .w_full()
-                            .overflow_y_scroll()
-                            .p(px(20.0))
-                            .pb(px(28.0))
-                            .child(content),
+                            .min_w_0()
+                            .h_full()
+                            .flex()
+                            .flex_col()
+                            .bg(palette.content_bg)
+                            .child(self.render_toolbar(palette, cx))
+                            .child(
+                                div()
+                                    .id("main-scroll-area")
+                                    .flex_1()
+                                    .min_h_0()
+                                    .w_full()
+                                    .overflow_y_scroll()
+                                    .p(px(20.0))
+                                    .pb(px(28.0))
+                                    .child(content),
+                            ),
                     ),
             )
     }

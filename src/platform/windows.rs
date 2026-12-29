@@ -199,8 +199,47 @@ pub fn stop_tray_daemon() {
     TRAY_RUNNING.store(false, std::sync::atomic::Ordering::SeqCst);
 }
 
-pub fn activate_pid(_pid: u32) -> bool {
-    false
+pub fn activate_pid(pid: u32) -> bool {
+    use windows::Win32::Foundation::{BOOL, HWND, LPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetWindowThreadProcessId, IsIconic, IsWindowVisible, SetForegroundWindow,
+        ShowWindow, SW_RESTORE,
+    };
+
+    struct SearchState {
+        pid: u32,
+        found: Option<HWND>,
+    }
+
+    unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        let state = unsafe { &mut *(lparam.0 as *mut SearchState) };
+        let mut win_pid = 0u32;
+        unsafe {
+            GetWindowThreadProcessId(hwnd, Some(&mut win_pid));
+        }
+        if win_pid == state.pid && unsafe { IsWindowVisible(hwnd).as_bool() } {
+            state.found = Some(hwnd);
+            return BOOL(0);
+        }
+        BOOL(1)
+    }
+
+    let mut state = SearchState { pid, found: None };
+    unsafe {
+        let _ = EnumWindows(Some(enum_proc), LPARAM(&mut state as *mut SearchState as isize));
+    }
+
+    let Some(hwnd) = state.found else {
+        return false;
+    };
+
+    unsafe {
+        if IsIconic(hwnd).as_bool() {
+            let _ = ShowWindow(hwnd, SW_RESTORE);
+        }
+        let _ = SetForegroundWindow(hwnd);
+    }
+    true
 }
 
 fn shell_tray_ready() -> bool {

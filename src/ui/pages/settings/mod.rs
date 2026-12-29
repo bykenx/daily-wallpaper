@@ -5,6 +5,7 @@ use crate::service::auto_updater::normalize_update_time;
 use crate::service::{AppService, CacheStats};
 use crate::settings::{Settings, SettingsPatch};
 use crate::source;
+use crate::ui::components::title_bar::render_window_title_bar;
 use crate::ui::palette::AppPalette;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::notification::Notification;
@@ -368,27 +369,42 @@ impl Render for SettingsPage {
         let palette = AppPalette::from_window(window);
 
         div()
-            .id("settings-window-scroll")
             .size_full()
-            .overflow_y_scroll()
+            .flex()
+            .flex_col()
             .bg(palette.content_bg)
-            .pt(px(40.0))
-            .px(px(20.0))
-            .pb(px(24.0))
             .on_key_down(|event: &KeyDownEvent, window, _| {
                 if event.keystroke.key == "escape" {
                     window.remove_window();
                 }
             })
+            .when(!cfg!(target_os = "macos"), |this| {
+                this.child(render_window_title_bar("偏好设置", palette))
+            })
             .child(
                 div()
+                    .id("settings-window-scroll")
+                    .flex_1()
+                    .min_h_0()
                     .w_full()
-                    .flex()
-                    .flex_col()
-                    .gap(px(18.0))
-                    .child(self.render_wallpaper_section(palette, cx))
-                    .child(self.render_automation_section(palette, cx))
-                    .child(self.render_storage_section(palette, cx)),
+                    .overflow_y_scroll()
+                    .pt(if cfg!(target_os = "macos") {
+                        px(40.0)
+                    } else {
+                        px(18.0)
+                    })
+                    .px(px(20.0))
+                    .pb(px(24.0))
+                    .child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .flex_col()
+                            .gap(px(18.0))
+                            .child(self.render_wallpaper_section(palette, cx))
+                            .child(self.render_automation_section(palette, cx))
+                            .child(self.render_storage_section(palette, cx)),
+                    ),
             )
     }
 }

@@ -14,6 +14,7 @@ use crate::ui::pages::settings::SettingsPage;
 use crate::ui::preview::{PreviewSession, PreviewView};
 use crate::{config, platform};
 use gpui_kit::component::input::{Copy, Cut, Paste, Redo, SelectAll, Undo};
+use gpui_kit::component::GlobalState;
 use gpui_kit::{
     actions, px, size, AnyWindowHandle, App, AppContext as _, Bounds, Global, KeyBinding, Menu,
     MenuItem, OsAction, QuitMode, TitlebarOptions, WeakEntity, WindowBackgroundAppearance,
@@ -68,16 +69,35 @@ pub fn run_ui_app(service: AppService) {
         });
 }
 
+fn build_key_bindings() -> Vec<KeyBinding> {
+    #[cfg(target_os = "macos")]
+    {
+        vec![
+            KeyBinding::new("cmd-,", OpenSettings, None),
+            KeyBinding::new("cmd-h", HideApp, None),
+            KeyBinding::new("cmd-q", QuitApp, None),
+            KeyBinding::new("cmd-w", CloseActiveWindow, None),
+            KeyBinding::new("cmd-m", MinimizeActiveWindow, None),
+            KeyBinding::new("cmd-r", RefreshCurrentPage, None),
+            KeyBinding::new("cmd-shift-r", RefreshToday, None),
+        ]
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        vec![
+            KeyBinding::new("ctrl-,", OpenSettings, None),
+            KeyBinding::new("ctrl-q", QuitApp, None),
+            KeyBinding::new("ctrl-w", CloseActiveWindow, None),
+            KeyBinding::new("ctrl-m", MinimizeActiveWindow, None),
+            KeyBinding::new("ctrl-r", RefreshCurrentPage, None),
+            KeyBinding::new("ctrl-shift-r", RefreshToday, None),
+            KeyBinding::new("f5", RefreshCurrentPage, None),
+        ]
+    }
+}
+
 fn setup_menus_and_actions(cx: &mut App) {
-    cx.bind_keys([
-        KeyBinding::new("cmd-,", OpenSettings, None),
-        KeyBinding::new("cmd-h", HideApp, None),
-        KeyBinding::new("cmd-q", QuitApp, None),
-        KeyBinding::new("cmd-w", CloseActiveWindow, None),
-        KeyBinding::new("cmd-m", MinimizeActiveWindow, None),
-        KeyBinding::new("cmd-r", RefreshCurrentPage, None),
-        KeyBinding::new("cmd-shift-r", RefreshToday, None),
-    ]);
+    cx.bind_keys(build_key_bindings());
 
     cx.on_action(|_: &About, cx| {
         open_about_window(cx);
@@ -130,17 +150,30 @@ fn setup_menus_and_actions(cx: &mut App) {
         }
     });
 
-    cx.set_menus(vec![
+    cx.set_menus(build_app_menus());
+    GlobalState::global_mut(cx).set_app_menus(
+        build_app_menus()
+            .into_iter()
+            .map(Menu::owned)
+            .collect(),
+    );
+}
+
+fn build_app_menus() -> Vec<Menu> {
+    let mut app_items = vec![
+        MenuItem::action("关于每日壁纸", About),
+        MenuItem::separator(),
+        MenuItem::action("偏好设置…", OpenSettings),
+        MenuItem::separator(),
+    ];
+    #[cfg(target_os = "macos")]
+    app_items.push(MenuItem::action("隐藏每日壁纸", HideApp));
+    app_items.push(MenuItem::action("退出每日壁纸", QuitApp));
+
+    vec![
         Menu {
             name: "每日壁纸".into(),
-            items: vec![
-                MenuItem::action("关于每日壁纸", About),
-                MenuItem::separator(),
-                MenuItem::action("偏好设置…", OpenSettings),
-                MenuItem::separator(),
-                MenuItem::action("隐藏每日壁纸", HideApp),
-                MenuItem::action("退出每日壁纸", QuitApp),
-            ],
+            items: app_items,
             disabled: false,
         },
         Menu {
@@ -172,7 +205,7 @@ fn setup_menus_and_actions(cx: &mut App) {
             items: vec![MenuItem::action("最小化", MinimizeActiveWindow)],
             disabled: false,
         },
-    ]);
+    ]
 }
 
 fn trigger_refresh_today_wallpaper(cx: &mut App) {
@@ -213,17 +246,30 @@ pub fn open_or_focus_window(cx: &mut App) {
     spawn_main_window(cx);
 }
 
+fn default_window_background() -> WindowBackgroundAppearance {
+    if cfg!(target_os = "macos") {
+        WindowBackgroundAppearance::Blurred
+    } else {
+        WindowBackgroundAppearance::Opaque
+    }
+}
+
 fn spawn_main_window(cx: &mut App) {
     let service = cx.global::<WindowState>().service.clone();
     let bounds = Bounds::centered(None, size(px(1100.0), px(720.0)), cx);
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         titlebar: Some(TitlebarOptions {
-            title: None,
+            title: if cfg!(target_os = "macos") {
+                None
+            } else {
+                Some("每日壁纸".into())
+            },
             appears_transparent: true,
             ..Default::default()
         }),
-        window_background: WindowBackgroundAppearance::Blurred,
+        app_owns_titlebar_drag: !cfg!(target_os = "macos"),
+        window_background: default_window_background(),
         window_min_size: Some(size(px(820.0), px(560.0))),
         ..Default::default()
     };
@@ -270,7 +316,8 @@ pub fn open_settings_window(cx: &mut App) {
             appears_transparent: true,
             ..Default::default()
         }),
-        window_background: WindowBackgroundAppearance::Blurred,
+        app_owns_titlebar_drag: !cfg!(target_os = "macos"),
+        window_background: default_window_background(),
         window_min_size: Some(size(px(460.0), px(420.0))),
         ..Default::default()
     };
@@ -323,6 +370,8 @@ pub fn open_preview_window(session: PreviewSession, cx: &mut App) {
             appears_transparent: true,
             ..Default::default()
         }),
+        app_owns_titlebar_drag: !cfg!(target_os = "macos"),
+        window_background: default_window_background(),
         window_min_size: Some(size(px(640.0), px(420.0))),
         ..Default::default()
     };
@@ -361,15 +410,25 @@ pub fn open_about_window(cx: &mut App) {
         cx.global_mut::<WindowState>().about_window = None;
     }
 
-    let bounds = Bounds::centered(None, size(px(300.0), px(210.0)), cx);
+    let about_height = if cfg!(target_os = "macos") {
+        px(210.0)
+    } else {
+        px(236.0)
+    };
+    let bounds = Bounds::centered(None, size(px(300.0), about_height), cx);
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         titlebar: Some(TitlebarOptions {
-            title: None,
+            title: if cfg!(target_os = "macos") {
+                None
+            } else {
+                Some("关于每日壁纸".into())
+            },
             appears_transparent: true,
             ..Default::default()
         }),
-        window_background: WindowBackgroundAppearance::Blurred,
+        app_owns_titlebar_drag: !cfg!(target_os = "macos"),
+        window_background: default_window_background(),
         is_resizable: false,
         is_minimizable: false,
         ..Default::default()
@@ -392,4 +451,22 @@ pub fn open_about_window(cx: &mut App) {
         }
     })
     .detach();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn key_bindings_parse_without_panic() {
+        assert!(!build_key_bindings().is_empty());
+        // Verify non-macOS keystrokes also parse on any host OS.
+        let _ = KeyBinding::new("ctrl-,", OpenSettings, None);
+        let _ = KeyBinding::new("ctrl-q", QuitApp, None);
+        let _ = KeyBinding::new("ctrl-w", CloseActiveWindow, None);
+        let _ = KeyBinding::new("ctrl-m", MinimizeActiveWindow, None);
+        let _ = KeyBinding::new("ctrl-r", RefreshCurrentPage, None);
+        let _ = KeyBinding::new("ctrl-shift-r", RefreshToday, None);
+        let _ = KeyBinding::new("f5", RefreshCurrentPage, None);
+    }
 }
