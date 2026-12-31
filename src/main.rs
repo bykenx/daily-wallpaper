@@ -7,6 +7,7 @@ mod platform;
 mod service;
 mod settings;
 mod source;
+mod tray;
 mod ui;
 
 use crate::service::AppService;

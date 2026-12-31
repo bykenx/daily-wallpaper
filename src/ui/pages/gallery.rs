@@ -1,6 +1,6 @@
 use crate::service::AppService;
-use crate::settings::{FieldChanged, Settings};
-use crate::ui::pages::{
+use crate::settings::Settings;
+use crate::ui::components::gallery_grid::{
     compute_gallery_layout, entries_to_preview_session, render_gallery_grid, GalleryEntry,
 };
 use crate::ui::palette::AppPalette;
@@ -8,7 +8,7 @@ use gpui_kit::component::notification::Notification;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::prelude::*;
 use gpui_kit::{App, Context, Window};
-use std::collections::HashMap;
+use std::collections::HashSet;
 use std::rc::Rc;
 
 pub struct GalleryPage {
@@ -19,7 +19,7 @@ pub struct GalleryPage {
     end: bool,
     loading: bool,
     loaded_once: bool,
-    applying_urls: HashMap<String, bool>,
+    applying_urls: HashSet<String>,
 }
 
 impl GalleryPage {
@@ -33,7 +33,7 @@ impl GalleryPage {
             end: false,
             loading: false,
             loaded_once: false,
-            applying_urls: HashMap::new(),
+            applying_urls: HashSet::new(),
         }
     }
 
@@ -50,13 +50,13 @@ impl GalleryPage {
     pub fn on_settings_updated(
         &mut self,
         settings: Settings,
-        changed: FieldChanged,
+        source_changed: bool,
         is_active: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.settings = settings;
-        if changed.contains(FieldChanged::CURRENT_SOURCE) {
+        if source_changed {
             self.items.clear();
             self.page = 0;
             self.end = false;
@@ -173,10 +173,10 @@ impl GalleryPage {
     }
 
     fn apply_wallpaper(&mut self, url: String, window: &mut Window, cx: &mut Context<Self>) {
-        if url.trim().is_empty() || self.applying_urls.get(&url).copied().unwrap_or(false) {
+        if url.trim().is_empty() || self.applying_urls.contains(&url) {
             return;
         }
-        self.applying_urls.insert(url.clone(), true);
+        self.applying_urls.insert(url.clone());
         cx.notify();
 
         let service = self.service.clone();

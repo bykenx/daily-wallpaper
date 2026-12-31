@@ -1,6 +1,6 @@
 use crate::source::types::{ArchiveParam, ArchiveResponse, ImageItem};
 use anyhow::{anyhow, Result};
-use chrono::Utc;
+use jiff::Timestamp;
 use reqwest::Client;
 use serde::Deserialize;
 
@@ -31,7 +31,7 @@ struct BingImage {
 }
 
 pub async fn get_today(client: &Client) -> Result<ImageItem> {
-    let ts = Utc::now().timestamp();
+    let ts = Timestamp::now().as_second();
     let res: BingResponse = client
         .get(URL_BASE)
         .query(&[
@@ -59,7 +59,7 @@ pub async fn get_today(client: &Client) -> Result<ImageItem> {
 }
 
 pub async fn get_archive(client: &Client, _param: ArchiveParam) -> Result<ArchiveResponse> {
-    let ts = Utc::now().timestamp();
+    let ts = Timestamp::now().as_second();
     let res: BingResponse = client
         .get(URL_BASE)
         .query(&[

@@ -1,5 +1,14 @@
 use super::MainView;
-use crate::ui::pages::{format_time_for_input, Page};
+use crate::ui::pages::Page;
+
+fn format_time_for_input(value: &str) -> String {
+    let trimmed = value.trim();
+    if trimmed.len() >= 5 {
+        trimmed[..5].to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
 use crate::ui::palette::AppPalette;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, IconName, Sizable as _, Size};

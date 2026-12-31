@@ -1,5 +1,5 @@
 use super::MainView;
-use crate::source;
+use crate::source::types::WallpaperSource;
 use crate::ui::pages::Page;
 use crate::ui::palette::AppPalette;
 use gpui_kit::assets::IconName as AssetIcon;
@@ -38,7 +38,7 @@ impl MainView {
         };
 
         let show_source_switcher = matches!(self.page, Page::Home | Page::More);
-        let active_source = self.settings.effective_source().to_string();
+        let active_source = self.settings.current_source;
         let home_loading = self.home_page.read(cx).is_loading();
         let gallery_loading = self.gallery_page.read(cx).is_loading();
         let active_loading = match self.page {
@@ -91,7 +91,7 @@ impl MainView {
                     .items_center()
                     .gap(px(10.0))
                     .when(show_source_switcher, |this| {
-                        this.child(self.render_source_segmented(&active_source, palette, cx))
+                        this.child(self.render_source_segmented(active_source, palette, cx))
                     })
                     .when(
                         self.page == Page::Local && !local_select_mode && local_count > 0,
@@ -192,11 +192,10 @@ impl MainView {
 
     fn render_source_segmented(
         &self,
-        active_source: &str,
+        active_source: WallpaperSource,
         palette: AppPalette,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let sources = source::descriptions();
         div()
             .p(px(2.0))
             .rounded(px(8.0))
@@ -204,16 +203,9 @@ impl MainView {
             .flex()
             .items_center()
             .gap(px(2.0))
-            .children(sources.into_iter().map(|src| {
-                let selected = active_source == src.name;
-                let name = src.name.to_string();
-                let id = SharedString::from(format!("seg-src-{}", src.name));
-                let short_label = match src.name {
-                    "bing" => "Bing",
-                    "spotlight" => "聚焦",
-                    "wallhaven" => "Wallhaven",
-                    _ => src.description,
-                };
+            .children(WallpaperSource::ALL.iter().copied().map(|src| {
+                let selected = active_source == src;
+                let id = SharedString::from(format!("seg-src-{}", src.as_str()));
                 div()
                     .id(id)
                     .cursor_pointer()
@@ -238,9 +230,9 @@ impl MainView {
                     })
                     .when(selected && !palette.is_dark, |s| s.shadow_xs())
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        this.switch_source_quick(name.clone(), window, cx);
+                        this.switch_source_quick(src, window, cx);
                     }))
-                    .child(short_label)
+                    .child(src.short_label())
             }))
     }
 }

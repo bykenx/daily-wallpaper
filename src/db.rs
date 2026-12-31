@@ -1,11 +1,13 @@
 use crate::config;
 use anyhow::Result;
-use chrono::Utc;
-use rusqlite::{params, Connection, OptionalExtension};
+use jiff::Timestamp;
+use rusqlite::{params, Connection, OptionalExtension, Row};
 use sha1::{Digest, Sha1};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+
+const SELECT_COLUMNS: &str = "SELECT id, COALESCE(dir, ''), url, COALESCE(create_time, 0), COALESCE(update_time, 0), COALESCE(valid, 1), COALESCE(sha1, '')";
 
 #[allow(dead_code)]
 #[derive(Debug, Clone)]
@@ -17,6 +19,24 @@ pub struct ImageRecord {
     pub update_time: i64,
     pub valid: bool,
     pub sha1: String,
+}
+
+impl ImageRecord {
+    fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            id: row.get(0)?,
+            dir: row.get(1)?,
+            url: row.get(2)?,
+            create_time: row.get(3)?,
+            update_time: row.get(4)?,
+            valid: row.get::<_, i64>(5)? != 0,
+            sha1: row.get(6)?,
+        })
+    }
+}
+
+fn now_millis() -> i64 {
+    Timestamp::now().as_millisecond()
 }
 
 #[derive(Clone)]
@@ -35,6 +55,7 @@ impl Database {
             fs::create_dir_all(parent)?;
         }
         let conn = Connection::open(path)?;
+        conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;")?;
         let db = Self {
             conn: Arc::new(Mutex::new(conn)),
         };
@@ -90,7 +111,7 @@ impl Database {
             .collect();
         drop(stmt);
 
-        let now = Utc::now().timestamp_millis();
+        let now = now_millis();
         for (id, dir) in rows {
             let path = PathBuf::from(&dir);
             if path.is_file() {
@@ -116,30 +137,16 @@ impl Database {
 
     pub fn find_valid_by_url(&self, url: &str) -> Result<Option<ImageRecord>> {
         let conn = self.conn.lock().expect("db lock poisoned");
+        let sql = format!("{SELECT_COLUMNS} FROM image_items WHERE url = ?1 AND valid = 1 LIMIT 1");
         let record = conn
-            .query_row(
-                "SELECT id, COALESCE(dir, ''), url, COALESCE(create_time, 0), COALESCE(update_time, 0), COALESCE(valid, 1), COALESCE(sha1, '')
-                 FROM image_items WHERE url = ?1 AND valid = 1 LIMIT 1",
-                params![url],
-                |row| {
-                    Ok(ImageRecord {
-                        id: row.get(0)?,
-                        dir: row.get(1)?,
-                        url: row.get(2)?,
-                        create_time: row.get(3)?,
-                        update_time: row.get(4)?,
-                        valid: row.get::<_, i64>(5)? != 0,
-                        sha1: row.get(6)?,
-                    })
-                },
-            )
+            .query_row(&sql, params![url], ImageRecord::from_row)
             .optional()?;
         Ok(record)
     }
 
     pub fn mark_invalid(&self, id: i64) -> Result<()> {
         let conn = self.conn.lock().expect("db lock poisoned");
-        let now = Utc::now().timestamp_millis();
+        let now = now_millis();
         conn.execute(
             "UPDATE image_items SET valid = 0, update_time = ?1 WHERE id = ?2",
             params![now, id],
@@ -149,7 +156,7 @@ impl Database {
 
     pub fn insert_image(&self, url: &str, dir: &str, sha1: &str) -> Result<i64> {
         let conn = self.conn.lock().expect("db lock poisoned");
-        let now = Utc::now().timestamp_millis();
+        let now = now_millis();
         conn.execute(
             "INSERT INTO image_items (dir, url, create_time, update_time, valid, sha1) VALUES (?1, ?2, ?3, ?4, 1, ?5)",
             params![dir, url, now, now, sha1],
@@ -161,22 +168,12 @@ impl Database {
         let limit = if limit == 0 { 10 } else { limit };
         let offset = page * limit;
         let conn = self.conn.lock().expect("db lock poisoned");
-        let mut stmt = conn.prepare(
-            "SELECT id, COALESCE(dir, ''), url, COALESCE(create_time, 0), COALESCE(update_time, 0), COALESCE(valid, 1), COALESCE(sha1, '')
-             FROM image_items WHERE valid = 1 ORDER BY create_time DESC LIMIT ?1 OFFSET ?2",
-        )?;
+        let sql = format!(
+            "{SELECT_COLUMNS} FROM image_items WHERE valid = 1 ORDER BY create_time DESC LIMIT ?1 OFFSET ?2"
+        );
+        let mut stmt = conn.prepare(&sql)?;
         let items = stmt
-            .query_map(params![limit as i64, offset as i64], |row| {
-                Ok(ImageRecord {
-                    id: row.get(0)?,
-                    dir: row.get(1)?,
-                    url: row.get(2)?,
-                    create_time: row.get(3)?,
-                    update_time: row.get(4)?,
-                    valid: row.get::<_, i64>(5)? != 0,
-                    sha1: row.get(6)?,
-                })
-            })?
+            .query_map(params![limit as i64, offset as i64], ImageRecord::from_row)?
             .filter_map(|r| r.ok())
             .collect();
         Ok(items)
@@ -184,22 +181,10 @@ impl Database {
 
     pub fn list_all_valid(&self) -> Result<Vec<ImageRecord>> {
         let conn = self.conn.lock().expect("db lock poisoned");
-        let mut stmt = conn.prepare(
-            "SELECT id, COALESCE(dir, ''), url, COALESCE(create_time, 0), COALESCE(update_time, 0), COALESCE(valid, 1), COALESCE(sha1, '')
-             FROM image_items WHERE valid = 1 ORDER BY create_time DESC",
-        )?;
+        let sql = format!("{SELECT_COLUMNS} FROM image_items WHERE valid = 1 ORDER BY create_time DESC");
+        let mut stmt = conn.prepare(&sql)?;
         let items = stmt
-            .query_map([], |row| {
-                Ok(ImageRecord {
-                    id: row.get(0)?,
-                    dir: row.get(1)?,
-                    url: row.get(2)?,
-                    create_time: row.get(3)?,
-                    update_time: row.get(4)?,
-                    valid: row.get::<_, i64>(5)? != 0,
-                    sha1: row.get(6)?,
-                })
-            })?
+            .query_map([], ImageRecord::from_row)?
             .filter_map(|r| r.ok())
             .collect();
         Ok(items)

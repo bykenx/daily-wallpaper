@@ -1,9 +1,8 @@
 use super::layout::{
     format_bytes, render_settings_group, render_settings_row, render_settings_stacked_row,
 };
-use super::SettingsPage;
-use crate::settings::SettingsPatch;
-use crate::source;
+use super::SettingsView;
+use crate::source::types::WallpaperSource;
 use crate::ui::palette::AppPalette;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Input;
@@ -15,13 +14,13 @@ use gpui_kit::component::{Disableable as _, Sizable as _, Size};
 use gpui_kit::prelude::*;
 use gpui_kit::{div, px, relative, Context, FontWeight, SharedString};
 
-impl SettingsPage {
+impl SettingsView {
     pub(super) fn render_wallpaper_section(
         &self,
         palette: AppPalette,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let sources_count = source::descriptions().iter().filter(|s| s.enabled).count();
+        let sources_count = WallpaperSource::ALL.len();
         let mut rows = Vec::new();
 
         if sources_count > 1 {
@@ -47,10 +46,10 @@ impl SettingsPage {
                 Switch::new("switch-quality")
                     .checked(self.settings.quality_first)
                     .on_change(cx.listener(|this, checked: &bool, window, cx| {
-                        this.apply_patch(
-                            SettingsPatch {
-                                quality_first: Some(*checked),
-                                ..Default::default()
+                        let checked = *checked;
+                        this.update_settings(
+                            move |s| {
+                                s.quality_first = checked;
                             },
                             window,
                             cx,
@@ -88,17 +87,13 @@ impl SettingsPage {
             Switch::new("switch-autoupdate")
                 .checked(self.settings.auto_update)
                 .on_change(cx.listener(|this, checked: &bool, window, cx| {
-                    let time_to_update =
-                        if *checked && this.settings.time_to_update.trim().is_empty() {
-                            Some("09:00:00".to_string())
-                        } else {
-                            None
-                        };
-                    this.apply_patch(
-                        SettingsPatch {
-                            auto_update: Some(*checked),
-                            time_to_update,
-                            ..Default::default()
+                    let checked = *checked;
+                    this.update_settings(
+                        move |s| {
+                            s.auto_update = checked;
+                            if checked && s.time_to_update.trim().is_empty() {
+                                s.time_to_update = "09:00:00".to_string();
+                            }
                         },
                         window,
                         cx,
@@ -128,14 +123,7 @@ impl SettingsPage {
                 Switch::new("switch-autostart")
                     .checked(self.settings.auto_run_at_system_boot)
                     .on_change(cx.listener(|this, checked: &bool, window, cx| {
-                        this.apply_patch(
-                            SettingsPatch {
-                                auto_run_at_system_boot: Some(*checked),
-                                ..Default::default()
-                            },
-                            window,
-                            cx,
-                        );
+                        this.toggle_auto_start(*checked, window, cx);
                     }))
                     .into_any_element(),
             )

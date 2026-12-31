@@ -1,10 +1,10 @@
 use crate::service::AppService;
-use crate::settings::{FieldChanged, Settings};
+use crate::settings::Settings;
 use crate::source::types::ImageItem;
 use crate::ui::components::image_card::{extract_copyright, short_card_title};
 use crate::ui::image_decode::decode_display_image;
 use crate::ui::palette::AppPalette;
-use crate::ui::preview::{PreviewRequest, PreviewSession};
+use crate::ui::views::preview::{PreviewRequest, PreviewSession};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::spinner::Spinner;
@@ -52,12 +52,12 @@ impl HomePage {
     pub fn on_settings_updated(
         &mut self,
         settings: Settings,
-        changed: FieldChanged,
+        source_changed: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.settings = settings;
-        if changed.contains(FieldChanged::CURRENT_SOURCE) {
+        if source_changed {
             self.item = None;
             self.image_path = None;
             self.load_today(window, cx);

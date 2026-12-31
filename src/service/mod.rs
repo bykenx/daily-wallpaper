@@ -3,17 +3,18 @@ pub mod image_cache;
 
 use crate::config;
 use crate::db::Database;
+use crate::platform;
 use crate::service::auto_updater::AutoUpdater;
-use crate::settings::{FieldChanged, Settings, SettingsEvent, SettingsPatch, SettingsStore};
+use crate::settings::{Settings, SettingsStore};
 use crate::source;
 use crate::source::types::{ArchiveParam, ArchiveResponse, ImageItem};
-use anyhow::Result;
+use anyhow::{anyhow, Result};
 use reqwest::Client;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::runtime::Runtime;
-use tokio::sync::{broadcast, Semaphore};
+use tokio::sync::{watch, Semaphore};
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct CacheStats {
@@ -77,8 +78,6 @@ impl AppService {
             let _guard = rt.enter();
             if run_scheduler {
                 updater.clone().start();
-            } else {
-                updater.clone().start_ui_listener();
             }
             spawn_settings_file_watcher(settings.clone());
         }
@@ -97,11 +96,21 @@ impl AppService {
         self.settings.get()
     }
 
-    pub fn update_settings(&self, patch: SettingsPatch) -> Result<(Settings, FieldChanged)> {
-        self.settings.update(patch)
+    pub fn update_settings(&self, mutate: impl FnOnce(&mut Settings)) -> Result<Settings> {
+        self.settings.update(mutate)
     }
 
-    pub fn subscribe_settings(&self) -> broadcast::Receiver<SettingsEvent> {
+    pub fn set_auto_start(&self, enabled: bool) -> Result<Settings> {
+        tracing::info!("设置开机自启: {enabled}");
+        if !platform::set_start_at_login(enabled) {
+            return Err(anyhow!("系统拒绝或无法更新开机自启设置"));
+        }
+        self.settings.update(|s| {
+            s.auto_run_at_system_boot = enabled;
+        })
+    }
+
+    pub fn subscribe_settings(&self) -> watch::Receiver<Settings> {
         self.settings.subscribe()
     }
 
@@ -114,14 +123,18 @@ impl AppService {
     }
 
     pub async fn fetch_today(&self) -> Result<ImageItem> {
-        let current = self.settings.get();
-        let src = current.effective_source().to_string();
+        let src = self.settings.get().current_source;
         let started = Instant::now();
-        let res = source::get_today(&self.client, &src).await;
+        let res = source::get_today(&self.client, src).await;
         match &res {
-            Ok(_) => tracing::info!("fetch_today ({src}) 完成，耗时 {}ms", started.elapsed().as_millis()),
+            Ok(_) => tracing::info!(
+                "fetch_today ({}) 完成，耗时 {}ms",
+                src.as_str(),
+                started.elapsed().as_millis()
+            ),
             Err(err) => tracing::warn!(
-                "fetch_today ({src}) 失败 ({}ms): {err}",
+                "fetch_today ({}) 失败 ({}ms): {err}",
+                src.as_str(),
                 started.elapsed().as_millis()
             ),
         }
@@ -129,12 +142,11 @@ impl AppService {
     }
 
     pub async fn fetch_archive(&self, current_page: usize, page_size: usize) -> Result<ArchiveResponse> {
-        let current = self.settings.get();
-        let src = current.effective_source().to_string();
+        let src = self.settings.get().current_source;
         let started = Instant::now();
         let res = source::get_archive(
             &self.client,
-            &src,
+            src,
             ArchiveParam {
                 current: current_page,
                 page_size,
@@ -143,12 +155,14 @@ impl AppService {
         .await;
         match &res {
             Ok(resp) => tracing::info!(
-                "fetch_archive ({src}, page={current_page}) 完成: {} 条，耗时 {}ms",
+                "fetch_archive ({}, page={current_page}) 完成: {} 条，耗时 {}ms",
+                src.as_str(),
                 resp.items.len(),
                 started.elapsed().as_millis()
             ),
             Err(err) => tracing::warn!(
-                "fetch_archive ({src}, page={current_page}) 失败 ({}ms): {err}",
+                "fetch_archive ({}, page={current_page}) 失败 ({}ms): {err}",
+                src.as_str(),
                 started.elapsed().as_millis()
             ),
         }
@@ -219,9 +233,8 @@ impl AppService {
 
     pub async fn apply_wallpaper_now(&self, url: String) -> Result<()> {
         self.updater.apply_image_once(&url).await?;
-        self.settings.update_with_applied_image(SettingsPatch {
-            current_image: Some(url),
-            ..Default::default()
+        self.settings.update(|s| {
+            s.current_image = url;
         })?;
         Ok(())
     }
@@ -243,7 +256,7 @@ impl AppService {
         .await?
     }
 
-    /// Compute total cached wallpaper count (valid files) and total bytes under `images/` (including thumbnails).
+    /// Compute total cached wallpaper count (valid files) and total bytes under `images/` and `thumbnails/`.
     pub async fn cache_stats(&self) -> Result<CacheStats> {
         let db = self.db.clone();
         tokio::task::spawn_blocking(move || {
@@ -252,7 +265,8 @@ impl AppService {
                 .iter()
                 .filter(|r| PathBuf::from(&r.dir).is_file())
                 .count();
-            let total_bytes = dir_total_bytes(&config::images_dir());
+            let total_bytes =
+                dir_total_bytes(&config::images_dir()) + dir_total_bytes(&config::thumbnails_dir());
             Ok(CacheStats {
                 image_count,
                 total_bytes,
@@ -299,7 +313,7 @@ impl AppService {
             }
 
             // Also clean up orphan thumbnails whose original file no longer exists
-            let thumbs_dir = config::images_dir().join("thumbs");
+            let thumbs_dir = config::thumbnails_dir();
             if keep_latest == 0 {
                 if let Ok(entries) = std::fs::read_dir(&thumbs_dir) {
                     for entry in entries.flatten() {

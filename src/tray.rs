@@ -6,7 +6,7 @@ use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuId, MenuItem, Predefin
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
 #[cfg(not(target_os = "macos"))]
-const ICON_PNG_BYTES: &[u8] = include_bytes!("../../assets/icon.png");
+const ICON_PNG_BYTES: &[u8] = include_bytes!("../assets/icon.png");
 
 const MENU_AUTOSTART_ID: &str = "toggle_autostart";
 const MENU_AUTO_UPDATE_ID: &str = "toggle_auto_update";

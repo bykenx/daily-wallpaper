@@ -8,8 +8,8 @@ use gpui_kit::{
 };
 use std::sync::Arc;
 
-pub const APP_VERSION: &str = include_str!("../../version.txt");
-const APP_ICON_PNG: &[u8] = include_bytes!("../../assets/AppIcon.png");
+pub const APP_VERSION: &str = include_str!("../../../version.txt");
+const APP_ICON_PNG: &[u8] = include_bytes!("../../../assets/AppIcon.png");
 
 pub fn version_str() -> &'static str {
     APP_VERSION.trim()

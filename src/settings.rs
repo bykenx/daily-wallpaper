@@ -1,16 +1,16 @@
 use crate::config;
+use crate::source::types::WallpaperSource;
 use anyhow::Result;
-use bitflags::bitflags;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, RwLock};
-use tokio::sync::broadcast;
+use std::sync::{Arc, Mutex};
+use tokio::sync::watch;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Settings {
     #[serde(default)]
-    pub current_source: String,
+    pub current_source: WallpaperSource,
     #[serde(default)]
     pub current_image: String,
     #[serde(default)]
@@ -28,7 +28,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            current_source: "bing".to_string(),
+            current_source: WallpaperSource::Bing,
             current_image: String::new(),
             auto_update: false,
             time_to_update: "09:00:00".to_string(),
@@ -39,53 +39,11 @@ impl Default for Settings {
     }
 }
 
-impl Settings {
-    pub fn effective_source(&self) -> &str {
-        if self.current_source.trim().is_empty() {
-            "bing"
-        } else {
-            self.current_source.as_str()
-        }
-    }
-}
-
-#[derive(Debug, Clone, Default)]
-pub struct SettingsPatch {
-    pub current_source: Option<String>,
-    pub current_image: Option<String>,
-    pub auto_update: Option<bool>,
-    pub time_to_update: Option<String>,
-    pub auto_run_at_system_boot: Option<bool>,
-    pub quality_first: Option<bool>,
-    pub last_auto_update_date: Option<String>,
-}
-
-bitflags! {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-    pub struct FieldChanged: u32 {
-        const CURRENT_SOURCE          = 1 << 0;
-        const CURRENT_IMAGE           = 1 << 1;
-        const AUTO_UPDATE             = 1 << 2;
-        const TIME_TO_UPDATE          = 1 << 3;
-        const AUTO_RUN_AT_SYSTEM_BOOT = 1 << 4;
-        const QUALITY_FIRST           = 1 << 5;
-        const LAST_AUTO_UPDATE_DATE   = 1 << 6;
-    }
-}
-
-#[derive(Debug, Clone)]
-pub struct SettingsEvent {
-    pub settings: Settings,
-    pub changed: FieldChanged,
-    pub image_already_applied: bool,
-    pub from_disk_reload: bool,
-}
-
 #[derive(Clone)]
 pub struct SettingsStore {
     path: PathBuf,
-    inner: Arc<RwLock<Settings>>,
-    tx: broadcast::Sender<SettingsEvent>,
+    write_lock: Arc<Mutex<()>>,
+    tx: Arc<watch::Sender<Settings>>,
 }
 
 impl SettingsStore {
@@ -108,168 +66,63 @@ impl SettingsStore {
             defaults
         };
 
-        let (tx, _) = broadcast::channel(64);
+        let (tx, _) = watch::channel(settings);
         Ok(Self {
             path,
-            inner: Arc::new(RwLock::new(settings)),
-            tx,
+            write_lock: Arc::new(Mutex::new(())),
+            tx: Arc::new(tx),
         })
     }
 
     pub fn get(&self) -> Settings {
-        self.inner.read().expect("settings lock poisoned").clone()
+        self.tx.borrow().clone()
     }
 
-    pub fn subscribe(&self) -> broadcast::Receiver<SettingsEvent> {
+    pub fn subscribe(&self) -> watch::Receiver<Settings> {
         self.tx.subscribe()
-    }
-
-    pub fn update(&self, patch: SettingsPatch) -> Result<(Settings, FieldChanged)> {
-        self.update_inner(patch, false)
-    }
-
-    pub fn update_with_applied_image(&self, patch: SettingsPatch) -> Result<(Settings, FieldChanged)> {
-        self.update_inner(patch, true)
     }
 
     pub fn path(&self) -> &Path {
         &self.path
     }
 
-    pub fn reload_from_disk(&self) -> Result<(Settings, FieldChanged)> {
+    pub fn update(&self, mutate: impl FnOnce(&mut Settings)) -> Result<Settings> {
+        let _guard = self.write_lock.lock().expect("settings lock poisoned");
+        let current = self.tx.borrow().clone();
+        let mut next = current.clone();
+        mutate(&mut next);
+        if next != current {
+            write_yaml_file(&self.path, &next)?;
+            self.tx.send_replace(next.clone());
+        }
+        Ok(next)
+    }
+
+    pub fn reload_from_disk(&self) -> Result<bool> {
+        let _guard = self.write_lock.lock().expect("settings lock poisoned");
         if !self.path.is_file() {
-            return Ok((self.get(), FieldChanged::empty()));
+            return Ok(false);
         }
         let content = fs::read_to_string(&self.path)?;
         let disk_settings: Settings = serde_yaml::from_str(&content)?;
-
-        let (updated, changed) = {
-            let mut guard = self.inner.write().expect("settings lock poisoned");
-            let changed = diff_settings(&guard, &disk_settings);
-            if !changed.is_empty() {
-                *guard = disk_settings;
-            }
-            (guard.clone(), changed)
-        };
-
-        if !changed.is_empty() {
-            let _ = self.tx.send(SettingsEvent {
-                settings: updated.clone(),
-                changed,
-                image_already_applied: true,
-                from_disk_reload: true,
-            });
+        if disk_settings != *self.tx.borrow() {
+            self.tx.send_replace(disk_settings);
+            return Ok(true);
         }
-
-        Ok((updated, changed))
+        Ok(false)
     }
-
-    fn update_inner(
-        &self,
-        patch: SettingsPatch,
-        image_already_applied: bool,
-    ) -> Result<(Settings, FieldChanged)> {
-        let (updated, changed) = {
-            let mut guard = self.inner.write().expect("settings lock poisoned");
-            let changed = merge_settings(&mut guard, patch);
-            let snapshot = guard.clone();
-            if !changed.is_empty() {
-                write_yaml_file(&self.path, &snapshot)?;
-            }
-            (snapshot, changed)
-        };
-
-        if !changed.is_empty() {
-            let _ = self.tx.send(SettingsEvent {
-                settings: updated.clone(),
-                changed,
-                image_already_applied,
-                from_disk_reload: false,
-            });
-        }
-
-        Ok((updated, changed))
-    }
-}
-
-fn diff_settings(old: &Settings, new: &Settings) -> FieldChanged {
-    let mut changed = FieldChanged::empty();
-    if old.current_source != new.current_source {
-        changed |= FieldChanged::CURRENT_SOURCE;
-    }
-    if old.current_image != new.current_image {
-        changed |= FieldChanged::CURRENT_IMAGE;
-    }
-    if old.auto_update != new.auto_update {
-        changed |= FieldChanged::AUTO_UPDATE;
-    }
-    if old.time_to_update != new.time_to_update {
-        changed |= FieldChanged::TIME_TO_UPDATE;
-    }
-    if old.auto_run_at_system_boot != new.auto_run_at_system_boot {
-        changed |= FieldChanged::AUTO_RUN_AT_SYSTEM_BOOT;
-    }
-    if old.quality_first != new.quality_first {
-        changed |= FieldChanged::QUALITY_FIRST;
-    }
-    if old.last_auto_update_date != new.last_auto_update_date {
-        changed |= FieldChanged::LAST_AUTO_UPDATE_DATE;
-    }
-    changed
-}
-
-fn merge_settings(dst: &mut Settings, patch: SettingsPatch) -> FieldChanged {
-    let mut changed = FieldChanged::empty();
-
-    if let Some(v) = patch.current_source {
-        if dst.current_source != v {
-            dst.current_source = v;
-            changed |= FieldChanged::CURRENT_SOURCE;
-        }
-    }
-    if let Some(v) = patch.current_image {
-        if dst.current_image != v {
-            dst.current_image = v;
-            changed |= FieldChanged::CURRENT_IMAGE;
-        }
-    }
-    if let Some(v) = patch.auto_update {
-        if dst.auto_update != v {
-            dst.auto_update = v;
-            changed |= FieldChanged::AUTO_UPDATE;
-        }
-    }
-    if let Some(v) = patch.time_to_update {
-        if dst.time_to_update != v {
-            dst.time_to_update = v;
-            changed |= FieldChanged::TIME_TO_UPDATE;
-        }
-    }
-    if let Some(v) = patch.auto_run_at_system_boot {
-        if dst.auto_run_at_system_boot != v {
-            dst.auto_run_at_system_boot = v;
-            changed |= FieldChanged::AUTO_RUN_AT_SYSTEM_BOOT;
-        }
-    }
-    if let Some(v) = patch.quality_first {
-        if dst.quality_first != v {
-            dst.quality_first = v;
-            changed |= FieldChanged::QUALITY_FIRST;
-        }
-    }
-    if let Some(v) = patch.last_auto_update_date {
-        if dst.last_auto_update_date != v {
-            dst.last_auto_update_date = v;
-            changed |= FieldChanged::LAST_AUTO_UPDATE_DATE;
-        }
-    }
-
-    changed
 }
 
 fn write_yaml_file(path: &Path, settings: &Settings) -> Result<()> {
     let yaml = serde_yaml::to_string(settings)?;
-    fs::write(path, yaml)?;
+    let tmp_name = format!(
+        ".{}.{}.tmp",
+        path.file_name().and_then(|n| n.to_str()).unwrap_or("config"),
+        std::process::id()
+    );
+    let tmp_path = path.with_file_name(tmp_name);
+    fs::write(&tmp_path, yaml)?;
+    fs::rename(&tmp_path, path)?;
     Ok(())
 }
 
@@ -289,16 +142,20 @@ quality_first: false
 last_auto_update_date: "2026-12-27"
 "#;
         let parsed: Settings = serde_yaml::from_str(go_yaml).unwrap();
-        assert_eq!(parsed.current_source, "bing");
+        assert_eq!(parsed.current_source, WallpaperSource::Bing);
         assert!(parsed.auto_update);
         assert_eq!(parsed.time_to_update, "08:30:00");
         assert!(parsed.auto_run_at_system_boot);
         assert!(!parsed.quality_first);
         assert_eq!(parsed.last_auto_update_date, "2026-12-27");
+
+        // Empty or unknown source falls back to Bing
+        let empty_src: Settings = serde_yaml::from_str("current_source: \"\"\n").unwrap();
+        assert_eq!(empty_src.current_source, WallpaperSource::Bing);
     }
 
     #[test]
-    fn patch_updates_only_changed_fields() {
+    fn update_persists_and_notifies_watchers() {
         let tmp = std::env::temp_dir().join(format!(
             "daily_wallpaper_settings_test_{}.yml",
             std::process::id()
@@ -306,17 +163,19 @@ last_auto_update_date: "2026-12-27"
         let _ = fs::remove_file(&tmp);
 
         let store = SettingsStore::init_at(tmp.clone()).unwrap();
-        let (_, changed) = store
-            .update(SettingsPatch {
-                auto_update: Some(true),
-                quality_first: Some(true),
-                ..Default::default()
+        let mut rx = store.subscribe();
+
+        let updated = store
+            .update(|s| {
+                s.auto_update = true;
+                s.quality_first = true;
             })
             .unwrap();
 
-        assert!(changed.contains(FieldChanged::AUTO_UPDATE));
-        assert!(changed.contains(FieldChanged::QUALITY_FIRST));
-        assert!(!changed.contains(FieldChanged::CURRENT_SOURCE));
+        assert!(updated.auto_update);
+        assert!(updated.quality_first);
+        assert!(rx.has_changed().unwrap());
+        assert_eq!(*rx.borrow_and_update(), updated);
 
         let reloaded = SettingsStore::init_at(tmp.clone()).unwrap().get();
         assert!(reloaded.auto_update);

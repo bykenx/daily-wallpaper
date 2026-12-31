@@ -1,8 +1,9 @@
 use crate::config;
 use crate::db::Database;
 use anyhow::{anyhow, Result};
-use chrono::Local;
 use image::imageops::FilterType;
+use image::ImageFormat;
+use jiff::ZonedDateTime;
 use reqwest::Client;
 use sha1::{Digest, Sha1};
 use std::fs;
@@ -42,7 +43,7 @@ pub async fn get_or_download(client: &Client, db: &Database, url: &str) -> Resul
     let mut hasher = Sha1::new();
     hasher.update(url.as_bytes());
     let short_hash = hex::encode(hasher.finalize())[..7].to_string();
-    let timestamp = Local::now().format("%Y%m%d%H%M");
+    let timestamp = ZonedDateTime::now().strftime("%Y%m%d%H%M");
     let file_name = format!("{timestamp}_{short_hash}{suffix}");
 
     let dir = config::images_dir();
@@ -89,25 +90,6 @@ pub fn get_or_create_thumbnail(original: &Path) -> Result<PathBuf> {
     Ok(thumb_path)
 }
 
-pub fn get_or_create_blurred_bg(original: &Path) -> Result<PathBuf> {
-    let stem = original
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("bg");
-    let blur_dir = config::blur_dir();
-    fs::create_dir_all(&blur_dir)?;
-    let blur_path = blur_dir.join(format!("{stem}_blur.jpg"));
-    if blur_path.is_file() {
-        return Ok(blur_path);
-    }
-
-    let img = image::open(original)?;
-    let small = img.resize(160, 100, FilterType::Triangle);
-    let blurred = small.blur(8.0);
-    blurred.to_rgb8().save(&blur_path)?;
-    Ok(blur_path)
-}
-
 fn detect_suffix(content_type: &str, bytes: &[u8]) -> Option<&'static str> {
     if content_type.contains("image/png") {
         return Some(".png");
@@ -118,14 +100,10 @@ fn detect_suffix(content_type: &str, bytes: &[u8]) -> Option<&'static str> {
     if content_type.contains("image/webp") {
         return Some(".webp");
     }
-    // Fallback to magic bytes
-    if bytes.starts_with(&[0x89, 0x50, 0x4E, 0x47]) {
-        Some(".png")
-    } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
-        Some(".jpg")
-    } else if bytes.len() > 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
-        Some(".webp")
-    } else {
-        None
+    match image::guess_format(bytes).ok()? {
+        ImageFormat::Png => Some(".png"),
+        ImageFormat::Jpeg => Some(".jpg"),
+        ImageFormat::WebP => Some(".webp"),
+        _ => None,
     }
 }

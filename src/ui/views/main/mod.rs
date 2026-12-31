@@ -2,7 +2,8 @@ mod sidebar;
 mod toolbar;
 
 use crate::service::AppService;
-use crate::settings::{Settings, SettingsPatch};
+use crate::settings::Settings;
+use crate::source::types::WallpaperSource;
 use crate::ui::components::title_bar::render_main_title_bar;
 use crate::ui::pages::gallery::GalleryPage;
 use crate::ui::pages::home::HomePage;
@@ -66,35 +67,21 @@ impl MainView {
 
     fn start_settings_sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mut rx = self.service.subscribe_settings();
-        let service = self.service.clone();
         cx.spawn_in(window, async move |this, cx| {
-            loop {
-                let recv_handle = service.spawn_bg(async move {
-                    let event = rx.recv().await;
-                    (rx, event)
-                });
-                let Ok((next_rx, event)) = recv_handle.await else {
-                    break;
-                };
-                rx = next_rx;
-
-                let Ok(event) = event else {
-                    break;
-                };
-
-                let updated = event.settings;
-                let changed = event.changed;
+            while rx.changed().await.is_ok() {
+                let updated = rx.borrow_and_update().clone();
                 let res = this.update_in(cx, |view, window, cx| {
+                    let source_changed = view.settings.current_source != updated.current_source;
                     view.settings = updated.clone();
 
                     view.home_page.update(cx, |p, cx| {
-                        p.on_settings_updated(updated.clone(), changed, window, cx);
+                        p.on_settings_updated(updated.clone(), source_changed, window, cx);
                     });
                     let is_gallery_active = view.page == Page::More;
                     view.gallery_page.update(cx, |p, cx| {
                         p.on_settings_updated(
                             updated.clone(),
-                            changed,
+                            source_changed,
                             is_gallery_active,
                             window,
                             cx,
@@ -116,18 +103,17 @@ impl MainView {
 
     pub(super) fn switch_source_quick(
         &mut self,
-        source_name: String,
+        source: WallpaperSource,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.settings.effective_source() == source_name {
+        if self.settings.current_source == source {
             return;
         }
-        match self.service.update_settings(SettingsPatch {
-            current_source: Some(source_name),
-            ..Default::default()
+        match self.service.update_settings(|s| {
+            s.current_source = source;
         }) {
-            Ok((updated, _)) => {
+            Ok(updated) => {
                 self.settings = updated;
                 cx.notify();
             }

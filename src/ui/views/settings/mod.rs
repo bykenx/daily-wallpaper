@@ -3,8 +3,8 @@ mod sections;
 
 use crate::service::auto_updater::normalize_update_time;
 use crate::service::{AppService, CacheStats};
-use crate::settings::{Settings, SettingsPatch};
-use crate::source;
+use crate::settings::Settings;
+use crate::source::types::WallpaperSource;
 use crate::ui::components::title_bar::render_window_title_bar;
 use crate::ui::palette::AppPalette;
 use gpui_kit::component::input::{InputEvent, InputState};
@@ -23,23 +23,23 @@ use jiff::civil::Time as CivilTime;
 
 #[derive(Clone)]
 pub(super) struct SourceOption {
-    name: String,
+    source: WallpaperSource,
     label: SharedString,
 }
 
 impl SelectItem for SourceOption {
-    type Value = String;
+    type Value = WallpaperSource;
 
     fn title(&self) -> SharedString {
         self.label.clone()
     }
 
     fn value(&self) -> &Self::Value {
-        &self.name
+        &self.source
     }
 }
 
-pub struct SettingsPage {
+pub struct SettingsView {
     service: AppService,
     pub(super) settings: Settings,
     pub(super) source_select: Entity<SelectState<Vec<SourceOption>>>,
@@ -55,25 +55,25 @@ fn parse_civil_time(raw: &str) -> CivilTime {
     jiff::civil::time(h as i8, m as i8, 0, 0)
 }
 
-impl SettingsPage {
+impl SettingsView {
     pub fn new(service: AppService, window: &mut Window, cx: &mut Context<Self>) -> Self {
         Theme::sync_system_appearance(Some(window), cx);
         let settings = service.settings();
         let initial_image = settings.current_image.clone();
         let initial_time = parse_civil_time(&settings.time_to_update);
-        let active_source = settings.effective_source().to_string();
+        let active_source = settings.current_source;
 
-        let source_options: Vec<SourceOption> = source::descriptions()
-            .into_iter()
-            .filter(|s| s.enabled)
-            .map(|s| SourceOption {
-                name: s.name.to_string(),
-                label: SharedString::from(s.description),
+        let source_options: Vec<SourceOption> = WallpaperSource::ALL
+            .iter()
+            .copied()
+            .map(|src| SourceOption {
+                source: src,
+                label: SharedString::from(src.label()),
             })
             .collect();
         let initial_source_idx = source_options
             .iter()
-            .position(|o| o.name == active_source)
+            .position(|o| o.source == active_source)
             .map(IndexPath::new);
 
         let source_select =
@@ -99,12 +99,12 @@ impl SettingsPage {
             &source_select,
             window,
             |this, _, event: &SelectEvent<Vec<SourceOption>>, window, cx| {
-                if let SelectEvent::Confirm(Some(name)) = event {
-                    if this.settings.effective_source() != name.as_str() {
-                        this.apply_patch(
-                            SettingsPatch {
-                                current_source: Some(name.clone()),
-                                ..Default::default()
+                if let SelectEvent::Confirm(Some(src)) = event {
+                    if this.settings.current_source != *src {
+                        let next_src = *src;
+                        this.update_settings(
+                            move |s| {
+                                s.current_source = next_src;
                             },
                             window,
                             cx,
@@ -136,10 +136,9 @@ impl SettingsPage {
                 if normalized == this.settings.time_to_update {
                     return;
                 }
-                this.apply_patch(
-                    SettingsPatch {
-                        time_to_update: Some(normalized),
-                        ..Default::default()
+                this.update_settings(
+                    move |s| {
+                        s.time_to_update = normalized;
                     },
                     window,
                     cx,
@@ -267,21 +266,9 @@ impl SettingsPage {
 
     fn start_settings_sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mut rx = self.service.subscribe_settings();
-        let service = self.service.clone();
         cx.spawn_in(window, async move |this, cx| {
-            loop {
-                let handle = service.spawn_bg(async move {
-                    let ev = rx.recv().await;
-                    (rx, ev)
-                });
-                let Ok((next_rx, ev)) = handle.await else {
-                    break;
-                };
-                rx = next_rx;
-                let Ok(ev) = ev else {
-                    break;
-                };
-                let updated = ev.settings;
+            while rx.changed().await.is_ok() {
+                let updated = rx.borrow_and_update().clone();
                 let res = this.update_in(cx, |view, window, cx| {
                     view.sync_from_settings(&updated, window, cx);
                 });
@@ -302,14 +289,8 @@ impl SettingsPage {
         self.settings = settings.clone();
         let img_val = settings.current_image.clone();
         let time_val = parse_civil_time(&settings.time_to_update);
-        let active_source = settings.effective_source().to_string();
-        if self
-            .source_select
-            .read(cx)
-            .selected_value()
-            .map(String::as_str)
-            != Some(active_source.as_str())
-        {
+        let active_source = settings.current_source;
+        if self.source_select.read(cx).selected_value() != Some(&active_source) {
             self.source_select.update(cx, |state, cx| {
                 state.set_selected_value(&active_source, window, cx);
             });
@@ -325,14 +306,14 @@ impl SettingsPage {
         cx.notify();
     }
 
-    pub(super) fn apply_patch(
+    pub(super) fn update_settings(
         &mut self,
-        patch: SettingsPatch,
+        mutate: impl FnOnce(&mut Settings),
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        match self.service.update_settings(patch) {
-            Ok((updated, _)) => {
+        match self.service.update_settings(mutate) {
+            Ok(updated) => {
                 self.settings = updated;
                 cx.notify();
             }
@@ -345,6 +326,48 @@ impl SettingsPage {
         }
     }
 
+    pub(super) fn toggle_auto_start(
+        &mut self,
+        enabled: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let service = self.service.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let res = service
+                .spawn_bg({
+                    let service = service.clone();
+                    async move {
+                        tokio::task::spawn_blocking(move || service.set_auto_start(enabled))
+                            .await?
+                    }
+                })
+                .await;
+
+            let _ = this.update_in(cx, |view, window, cx| {
+                match res {
+                    Ok(Ok(updated)) => {
+                        view.settings = updated;
+                    }
+                    Ok(Err(err)) => {
+                        window.push_notification(
+                            Notification::error(format!("更新开机自启失败: {err}")),
+                            cx,
+                        );
+                    }
+                    Err(err) => {
+                        window.push_notification(
+                            Notification::error(format!("任务异常: {err}")),
+                            cx,
+                        );
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn commit_current_image(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.settings.auto_update {
             return;
@@ -353,18 +376,47 @@ impl SettingsPage {
         if val == self.settings.current_image {
             return;
         }
-        self.apply_patch(
-            SettingsPatch {
-                current_image: Some(val),
-                ..Default::default()
-            },
-            window,
-            cx,
-        );
+        if val.is_empty() {
+            self.update_settings(|s| s.current_image.clear(), window, cx);
+            return;
+        }
+
+        let service = self.service.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let res = service
+                .spawn_bg({
+                    let service = service.clone();
+                    async move { service.apply_wallpaper_now(val).await }
+                })
+                .await;
+
+            let _ = this.update_in(cx, |view, window, cx| {
+                match res {
+                    Ok(Ok(())) => {
+                        view.settings = view.service.settings();
+                        window.push_notification(Notification::success("壁纸设置成功"), cx);
+                    }
+                    Ok(Err(err)) => {
+                        window.push_notification(
+                            Notification::error(format!("设置壁纸失败: {err}")),
+                            cx,
+                        );
+                    }
+                    Err(err) => {
+                        window.push_notification(
+                            Notification::error(format!("任务异常: {err}")),
+                            cx,
+                        );
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 }
 
-impl Render for SettingsPage {
+impl Render for SettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = AppPalette::from_window(window);
 

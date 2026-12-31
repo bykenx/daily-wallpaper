@@ -2,7 +2,7 @@ use crate::platform;
 use crate::service::AppService;
 use crate::settings::Settings;
 use crate::ui::components::image_card::render_card_action_icon;
-use crate::ui::pages::{
+use crate::ui::components::gallery_grid::{
     compute_gallery_layout, entries_to_preview_session, render_gallery_grid, GalleryEntry,
     GridSelectionState,
 };
@@ -11,7 +11,7 @@ use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{IconName, WindowExt as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{App, Context, PromptButton, PromptLevel, SharedString, Window};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -23,7 +23,7 @@ pub struct LocalPage {
     end: bool,
     loading: bool,
     loaded_once: bool,
-    applying_urls: HashMap<String, bool>,
+    applying_urls: HashSet<String>,
     select_mode: bool,
     selected_ids: HashSet<String>,
     batch_deleting: bool,
@@ -40,7 +40,7 @@ impl LocalPage {
             end: false,
             loading: false,
             loaded_once: false,
-            applying_urls: HashMap::new(),
+            applying_urls: HashSet::new(),
             select_mode: false,
             selected_ids: HashSet::new(),
             batch_deleting: false,
@@ -356,10 +356,10 @@ impl LocalPage {
     }
 
     fn apply_wallpaper(&mut self, url: String, window: &mut Window, cx: &mut Context<Self>) {
-        if url.trim().is_empty() || self.applying_urls.get(&url).copied().unwrap_or(false) {
+        if url.trim().is_empty() || self.applying_urls.contains(&url) {
             return;
         }
-        self.applying_urls.insert(url.clone(), true);
+        self.applying_urls.insert(url.clone());
         cx.notify();
 
         let service = self.service.clone();

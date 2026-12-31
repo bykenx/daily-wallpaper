@@ -26,14 +26,9 @@ pub fn thumbnails_dir() -> PathBuf {
     app_home().join("thumbnails")
 }
 
-pub fn blur_dir() -> PathBuf {
-    app_home().join("blur")
-}
-
 pub fn ensure_app_dirs() -> std::io::Result<()> {
     fs::create_dir_all(app_home())?;
     fs::create_dir_all(images_dir())?;
     fs::create_dir_all(thumbnails_dir())?;
-    fs::create_dir_all(blur_dir())?;
     Ok(())
 }

@@ -64,9 +64,57 @@ pub struct ArchiveResponse {
     pub page_size: usize,
 }
 
-#[derive(Debug, Clone)]
-pub struct SourceDescription {
-    pub name: &'static str,
-    pub description: &'static str,
-    pub enabled: bool,
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WallpaperSource {
+    #[default]
+    Bing,
+    Spotlight,
+    Wallhaven,
+}
+
+impl WallpaperSource {
+    pub const ALL: &'static [Self] = &[Self::Bing, Self::Spotlight, Self::Wallhaven];
+
+    pub fn from_str_lossy(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "spotlight" => Self::Spotlight,
+            "wallhaven" => Self::Wallhaven,
+            _ => Self::Bing,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Bing => "bing",
+            Self::Spotlight => "spotlight",
+            Self::Wallhaven => "wallhaven",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Bing => "Bing 每日壁纸",
+            Self::Spotlight => "Windows 聚焦",
+            Self::Wallhaven => "Wallhaven 精选",
+        }
+    }
+
+    pub fn short_label(self) -> &'static str {
+        match self {
+            Self::Bing => "Bing",
+            Self::Spotlight => "聚焦",
+            Self::Wallhaven => "Wallhaven",
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for WallpaperSource {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let raw = String::deserialize(deserializer)?;
+        Ok(Self::from_str_lossy(&raw))
+    }
 }

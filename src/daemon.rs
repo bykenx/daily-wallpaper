@@ -1,7 +1,6 @@
 use crate::platform;
 use crate::service::AppService;
-use crate::settings::SettingsPatch;
-use crate::ui::tray::{TrayCommand, TrayController};
+use crate::tray::{TrayCommand, TrayController};
 use std::process::{Child, Command};
 
 /// Runs the ultra-lightweight background tray daemon without initializing GPUI or Metal.
@@ -43,20 +42,9 @@ pub fn run_daemon(service: AppService, open_on_launch: bool) {
             }
 
             // Sync tray checkmarks when settings change (including reloads from `--ui`)
-            loop {
-                match settings_rx.try_recv() {
-                    Ok(ev) => {
-                        tray.sync_checked(
-                            ev.settings.auto_run_at_system_boot,
-                            ev.settings.auto_update,
-                        );
-                    }
-                    Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_)) => {
-                        let cur = service.settings();
-                        tray.sync_checked(cur.auto_run_at_system_boot, cur.auto_update);
-                    }
-                    Err(_) => break,
-                }
+            if settings_rx.has_changed().unwrap_or(false) {
+                let cur = settings_rx.borrow_and_update().clone();
+                tray.sync_checked(cur.auto_run_at_system_boot, cur.auto_update);
             }
 
             // Process tray clicks and context menu commands
@@ -68,18 +56,16 @@ pub fn run_daemon(service: AppService, open_on_launch: bool) {
                     }
                     TrayCommand::ToggleAutoStart => {
                         let checked = tray.is_autostart_checked();
-                        if let Err(err) = service.update_settings(SettingsPatch {
-                            auto_run_at_system_boot: Some(checked),
-                            ..Default::default()
-                        }) {
+                        if let Err(err) = service.set_auto_start(checked) {
                             tracing::error!("更新开机自启失败: {err}");
+                            let cur = service.settings();
+                            tray.sync_checked(cur.auto_run_at_system_boot, cur.auto_update);
                         }
                     }
                     TrayCommand::ToggleAutoUpdate => {
                         let checked = tray.is_auto_update_checked();
-                        if let Err(err) = service.update_settings(SettingsPatch {
-                            auto_update: Some(checked),
-                            ..Default::default()
+                        if let Err(err) = service.update_settings(|s| {
+                            s.auto_update = checked;
                         }) {
                             tracing::error!("更新自动切换失败: {err}");
                         }
