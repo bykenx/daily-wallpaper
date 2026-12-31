@@ -362,7 +362,12 @@ pub fn open_preview_window(session: PreviewSession, cx: &mut App) {
     }
 
     let service = cx.global::<WindowState>().service.clone();
-    let bounds = Bounds::centered(None, size(px(960.0), px(640.0)), cx);
+    let preview_height = if cfg!(target_os = "macos") {
+        px(592.0)
+    } else {
+        px(626.0)
+    };
+    let bounds = Bounds::centered(None, size(px(960.0), preview_height), cx);
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         titlebar: Some(TitlebarOptions {

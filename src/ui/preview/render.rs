@@ -79,94 +79,74 @@ impl Render for PreviewView {
                     .flex_1()
                     .min_h_0()
                     .w_full()
-                    .pt(if cfg!(target_os = "macos") {
-                        px(34.0)
-                    } else {
-                        px(14.0)
-                    })
-                    .px(px(16.0))
-                    .pb(px(12.0))
+                    .overflow_hidden()
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(
-                        div()
-                            .relative()
-                            .size_full()
-                            .rounded(px(10.0))
-                            .overflow_hidden()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            // Layer 1: Soft thumbnail base layer (instant preview)
-                            .when_some(self.thumb_path.clone(), |this, thumb| {
-                                this.child(
-                                    img(thumb)
-                                        .absolute()
-                                        .inset_0()
+                    // Layer 1: Soft thumbnail base layer (instant preview)
+                    .when_some(self.thumb_path.clone(), |this, thumb| {
+                        this.child(
+                            img(thumb)
+                                .absolute()
+                                .inset_0()
+                                .size_full()
+                                .object_fit(ObjectFit::Contain),
+                        )
+                    })
+                    // Layer 2: Pre-decoded HD RenderImage smoothly cross-fading in
+                    .when_some(self.full_image.clone(), |this, full_img| {
+                        let anim_id = SharedString::from(format!("hd-fade-{load_gen}"));
+                        this.child(
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .size_full()
+                                .child(
+                                    img(ImageSource::Render(full_img))
                                         .size_full()
-                                        .rounded(px(10.0))
                                         .object_fit(ObjectFit::Contain),
                                 )
-                            })
-                            // Layer 2: Pre-decoded HD RenderImage smoothly cross-fading in
-                            .when_some(self.full_image.clone(), |this, full_img| {
-                                let anim_id = SharedString::from(format!("hd-fade-{load_gen}"));
-                                this.child(
+                                .with_animation(
+                                    anim_id,
+                                    Animation::new(Duration::from_millis(260))
+                                        .with_easing(cubic_ease_out),
+                                    |el, delta| el.opacity(delta),
+                                ),
+                        )
+                    })
+                    // Layer 3: Gentle, animated frost veil + subtle Spinner while HD loads
+                    .when(show_loading, |this| {
+                        let veil_anim_id = SharedString::from(format!("veil-fade-{load_gen}"));
+                        this.child(
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .bg(veil_bg)
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(
                                     div()
-                                        .absolute()
-                                        .inset_0()
-                                        .size_full()
-                                        .child(
-                                            img(ImageSource::Render(full_img))
-                                                .size_full()
-                                                .rounded(px(10.0))
-                                                .object_fit(ObjectFit::Contain),
-                                        )
-                                        .with_animation(
-                                            anim_id,
-                                            Animation::new(Duration::from_millis(260))
-                                                .with_easing(cubic_ease_out),
-                                            |el, delta| el.opacity(delta),
-                                        ),
-                                )
-                            })
-                            // Layer 3: Gentle, animated frost veil + subtle Spinner while HD loads
-                            .when(show_loading, |this| {
-                                let veil_anim_id =
-                                    SharedString::from(format!("veil-fade-{load_gen}"));
-                                this.child(
-                                    div()
-                                        .absolute()
-                                        .inset_0()
-                                        .rounded(px(10.0))
-                                        .bg(veil_bg)
+                                        .w(px(36.0))
+                                        .h(px(36.0))
+                                        .rounded_full()
+                                        .bg(spinner_badge_bg)
+                                        .border_1()
+                                        .border_color(palette.card_border)
                                         .flex()
                                         .items_center()
                                         .justify_center()
-                                        .child(
-                                            div()
-                                                .w(px(36.0))
-                                                .h(px(36.0))
-                                                .rounded_full()
-                                                .bg(spinner_badge_bg)
-                                                .border_1()
-                                                .border_color(palette.card_border)
-                                                .flex()
-                                                .items_center()
-                                                .justify_center()
-                                                .text_color(palette.text_primary)
-                                                .child(Spinner::new().with_size(Size::Small)),
-                                        )
-                                        .with_animation(
-                                            veil_anim_id,
-                                            Animation::new(Duration::from_millis(180))
-                                                .with_easing(cubic_ease_out),
-                                            |el, delta| el.opacity(delta),
-                                        ),
+                                        .text_color(palette.text_primary)
+                                        .child(Spinner::new().with_size(Size::Small)),
                                 )
-                            }),
-                    )
+                                .with_animation(
+                                    veil_anim_id,
+                                    Animation::new(Duration::from_millis(180))
+                                        .with_easing(cubic_ease_out),
+                                    |el, delta| el.opacity(delta),
+                                ),
+                        )
+                    })
                     // Keep prev/next arrows above the stage so rapid browsing never blocks
                     .when(has_multiple, |this| {
                         this.child(
@@ -174,7 +154,7 @@ impl Render for PreviewView {
                                 .id("preview-nav-prev")
                                 .cursor_pointer()
                                 .absolute()
-                                .left(px(26.0))
+                                .left(px(14.0))
                                 .w(px(36.0))
                                 .h(px(36.0))
                                 .rounded_full()
@@ -196,7 +176,7 @@ impl Render for PreviewView {
                                 .id("preview-nav-next")
                                 .cursor_pointer()
                                 .absolute()
-                                .right(px(26.0))
+                                .right(px(14.0))
                                 .w(px(36.0))
                                 .h(px(36.0))
                                 .rounded_full()
