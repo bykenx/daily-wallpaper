@@ -8,6 +8,7 @@ import platform
 import shutil
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 
@@ -49,7 +50,8 @@ def require(command: str) -> str:
 
 
 def version() -> str:
-    return (ROOT / "version.txt").read_text().strip()
+    cargo_toml = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))
+    return str(cargo_toml["package"]["version"]).strip()
 
 
 def clean_dist() -> None:
