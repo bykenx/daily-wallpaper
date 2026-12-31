@@ -19,6 +19,8 @@ fn main() {
         )
         .init();
 
+    platform::init_app_identity();
+
     let is_ui_process = std::env::args().any(|arg| arg == "--ui");
     let start_in_background = std::env::args().any(|arg| arg == "--background");
 

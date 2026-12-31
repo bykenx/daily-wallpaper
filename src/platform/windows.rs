@@ -17,6 +17,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 const SCHEDULED_TASK_NAME: &str = "DailyWallpaper_com.bykenx.daily-wallpaper";
+const APP_USER_MODEL_ID: &str = "com.bykenx.daily-wallpaper";
+const APP_ICON_RESOURCE_ID: usize = 1;
 const CREATE_NO_WINDOW: u32 = 0x08000000;
 
 fn to_wide_null(s: &str) -> Vec<u16> {
@@ -157,6 +159,100 @@ pub fn prepare_tray_environment() {
 }
 
 pub fn set_dock_visible(_visible: bool) {}
+
+pub fn init_app_identity() {
+    use windows::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID;
+
+    let app_id = to_wide_null(APP_USER_MODEL_ID);
+    unsafe {
+        let _ = SetCurrentProcessExplicitAppUserModelID(PCWSTR(app_id.as_ptr()));
+    }
+}
+
+pub fn apply_app_icon_to_windows() {
+    use windows::Win32::Foundation::{BOOL, HANDLE, HINSTANCE, HWND, LPARAM, WPARAM};
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::System::Threading::GetCurrentProcessId;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetSystemMetrics, GetWindowThreadProcessId, LoadImageW, SendMessageW,
+        ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_SHARED, SM_CXICON, SM_CXSMICON, SM_CYICON,
+        SM_CYSMICON, WM_SETICON,
+    };
+
+    let Ok(hmodule) = (unsafe { GetModuleHandleW(PCWSTR::null()) }) else {
+        return;
+    };
+    let hinst = HINSTANCE(hmodule.0);
+    let icon_res = PCWSTR(APP_ICON_RESOURCE_ID as *const u16);
+
+    let big_icon = unsafe {
+        LoadImageW(
+            hinst,
+            icon_res,
+            IMAGE_ICON,
+            GetSystemMetrics(SM_CXICON),
+            GetSystemMetrics(SM_CYICON),
+            LR_SHARED,
+        )
+    }
+    .ok();
+    let small_icon = unsafe {
+        LoadImageW(
+            hinst,
+            icon_res,
+            IMAGE_ICON,
+            GetSystemMetrics(SM_CXSMICON),
+            GetSystemMetrics(SM_CYSMICON),
+            LR_SHARED,
+        )
+    }
+    .ok();
+
+    if big_icon.is_none() && small_icon.is_none() {
+        return;
+    }
+
+    struct IconState {
+        pid: u32,
+        big_icon: Option<HANDLE>,
+        small_icon: Option<HANDLE>,
+    }
+
+    unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        let state = unsafe { &*(lparam.0 as *const IconState) };
+        let mut win_pid = 0u32;
+        unsafe {
+            GetWindowThreadProcessId(hwnd, Some(&mut win_pid));
+        }
+        if win_pid == state.pid {
+            if let Some(icon) = state.big_icon {
+                unsafe {
+                    SendMessageW(hwnd, WM_SETICON, WPARAM(ICON_BIG as usize), LPARAM(icon.0 as isize));
+                }
+            }
+            if let Some(icon) = state.small_icon {
+                unsafe {
+                    SendMessageW(
+                        hwnd,
+                        WM_SETICON,
+                        WPARAM(ICON_SMALL as usize),
+                        LPARAM(icon.0 as isize),
+                    );
+                }
+            }
+        }
+        BOOL(1)
+    }
+
+    let state = IconState {
+        pid: unsafe { GetCurrentProcessId() },
+        big_icon,
+        small_icon,
+    };
+    unsafe {
+        let _ = EnumWindows(Some(enum_proc), LPARAM(&state as *const IconState as isize));
+    }
+}
 
 pub fn open_directory(path: &Path) {
     let _ = Command::new("explorer").arg(path).spawn();

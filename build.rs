@@ -19,4 +19,17 @@ fn main() {
             println!("cargo:rustc-link-lib=framework={framework}");
         }
     }
+
+    #[cfg(target_os = "windows")]
+    {
+        println!("cargo:rerun-if-changed=assets/AppIcon.ico");
+        let mut res = winresource::WindowsResource::new();
+        res.set_icon_with_id("assets/AppIcon.ico", "1");
+        res.set("ProductName", "Daily Wallpaper");
+        res.set("FileDescription", "Daily Wallpaper");
+        res.set("OriginalFilename", "daily_wallpaper.exe");
+        res.set("InternalName", "daily_wallpaper");
+        res.compile()
+            .expect("failed to compile Windows resource file");
+    }
 }

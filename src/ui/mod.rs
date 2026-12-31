@@ -263,7 +263,7 @@ fn spawn_main_window(cx: &mut App) {
             title: if cfg!(target_os = "macos") {
                 None
             } else {
-                Some("每日壁纸".into())
+                Some("Daily Wallpaper".into())
             },
             appears_transparent: true,
             ..Default::default()
@@ -281,6 +281,7 @@ fn spawn_main_window(cx: &mut App) {
     cx.spawn(async move |cx| {
         match task.await {
             Ok((handle, entity)) => {
+                platform::apply_app_icon_to_windows();
                 cx.update(|cx| {
                     cx.global_mut::<WindowState>().main_window = Some((handle, entity.downgrade()));
                 });
@@ -329,6 +330,7 @@ pub fn open_settings_window(cx: &mut App) {
     cx.spawn(async move |cx| {
         match task.await {
             Ok((handle, _)) => {
+                platform::apply_app_icon_to_windows();
                 cx.update(|cx| {
                     cx.global_mut::<WindowState>().settings_window = Some(handle);
                 });
@@ -388,6 +390,7 @@ pub fn open_preview_window(session: PreviewSession, cx: &mut App) {
     cx.spawn(async move |cx| {
         match task.await {
             Ok((handle, entity)) => {
+                platform::apply_app_icon_to_windows();
                 cx.update(|cx| {
                     cx.global_mut::<WindowState>().preview_window =
                         Some((handle, entity.downgrade()));
@@ -446,6 +449,7 @@ pub fn open_about_window(cx: &mut App) {
     cx.spawn(async move |cx| {
         match task.await {
             Ok((handle, _)) => {
+                platform::apply_app_icon_to_windows();
                 cx.update(|cx| {
                     cx.global_mut::<WindowState>().about_window = Some(handle);
                 });

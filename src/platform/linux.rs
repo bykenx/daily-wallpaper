@@ -53,6 +53,10 @@ pub fn set_wallpaper(path: &Path) -> Result<()> {
 
 pub fn prepare_tray_environment() {}
 
+pub fn init_app_identity() {}
+
+pub fn apply_app_icon_to_windows() {}
+
 pub fn set_dock_visible(_visible: bool) {}
 
 pub fn open_directory(path: &Path) {
